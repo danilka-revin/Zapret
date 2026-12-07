@@ -162,7 +162,7 @@
     if (option.connection) parts.push(option.connection);
     return parts.join(' · ');
   }
-  // Общий список выбора для карточки и для четырёх портов колёс.
+  // Общий список выбора для карточки и для двух портов модулей.
   function buildPicker(id, title, onPick) {
     const pick = element('select', 'port-pick');
     pick.id = id;

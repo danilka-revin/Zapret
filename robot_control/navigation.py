@@ -1653,7 +1653,7 @@ class NavigationService:
                     break
             if stopped:
                 return
-            self._set_state(phase="executing", message="Ждём STOP и полной остановки всех четырёх колёс.")
+            self._set_state(phase="executing", message="Ждём STOP и полной остановки всех колёс.")
             cancel.wait(0.05)
         raise NavigationError("brake_unconfirmed", "Не получены свежие подтверждения STOP и остановки SC всех колёс", 409)
 

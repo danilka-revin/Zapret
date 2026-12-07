@@ -97,7 +97,7 @@ DRIVE_ABS_MAX_PERCENT = 100
 #: Прямое управление с бортового экрана (команда v, Servo.write без пересчёта).
 DRIVE_DIRECT_MAX_VALUE = 150
 DRIVE_DIRECT_FIRMWARE = 15
-#: Активное удержание угла по потенциометру: команда ``ph 0|1`` и бит состояния
+#: Активное удержание угла по энкодеру: команда ``ph 0|1`` и бит состояния
 #: 0x8000 / поле ``ph=`` появились в fw24. Старые платы удержания не знают —
 #: экран обязан показать «нужна прошивка», а не выдать выключенное за «выкл.».
 ENC_HOLD_FIRMWARE = 24
@@ -137,7 +137,7 @@ TACH_HZ_MAX = 20000
 # стек: столько же в прошивке (STEER_LIMIT_DEG в firmware/motor_wheel),
 # в robot_control/slam.py (STEERING_ANGLE_LIMIT_DEG) и в экранах
 # (slam_gui/steer_presets.js → LIMIT_DEG). Механика позволяет больше — упор
-# потенциометра ±130°, программный предел хода STEER_TRAVEL_LIMIT_DEG = 125°,
+# энкодера ±130°, программный предел хода STEER_TRAVEL_LIMIT_DEG = 125°,
 # поэтому 100° безопасно: чистый боковой ход — это 90°, а дальше идёт запас
 # на диагонали. Рассинхрон этих чисел и давал «кривое» руление: экран
 # отправлял угол, который сервер или плата резали.
@@ -398,7 +398,7 @@ def parse_fast_wheel_line(line, module=None):
         "cycle": bool(status & 0x10), "calib": bool(status & 0x04), "opto": bool(status & 0x08),
         "calibError": (status >> 8) & 0x0F, "firmware": firmware,
         "fullZeroFault": bool(status & 0x4000) if firmware >= 23 else None,
-        # Новые имена полей (энкодер вместо потенциометра):
+        # Новые имена полей (энкодер вместо потенциометра (совместимость)):
         "enc": enc_ready, "encMode": enc_on,
         "encAngle": _sensor_angle(enc_c, firmware, enc_ready and enc_on
                                   and not bool(status & 0x4000),
@@ -506,7 +506,7 @@ def parse_master_line(line, module=None):
             except (KeyError, ValueError, OverflowError):
                 return None
 
-        # fw30 (двойной модуль, энкодер вместо потенциометра) шлёт enc/em/eh/en;
+        # fw30 (двойной модуль, энкодер вместо потенциометра (совместимость)) шлёт enc/em/eh/en;
         # старые fw22-29 шлют pot/pm/ph/pa. Нормализуем в единые переменные.
         is_enc_fw = (firmware is not None and firmware >= 30)
         sens_ready_key = "enc" if is_enc_fw else "pot"
@@ -699,7 +699,7 @@ _UNCLAIMED = object()
 
 
 class MasterSource:
-    """Four USB wheels; automatic mode accepts only a checked fw22 identity.
+    """Четыре колеса на USB-модулях (2 двухканальных платы); автоматический режим принимает только fw22+ с проверенной ролью.
 
     Discovery is passive: no commands are sent to an unidentified device.
     Duplicate or changed identities latch a fault and stop all known wheels.
@@ -790,7 +790,7 @@ class MasterSource:
         # Останов и раздача очереди не должны обгонять друг друга.
         self._commands_lock = threading.RLock()
         # Неизвестное состояние тормоза запрещает отправку всех команд движения до
-        # подтверждённого возврата тормоза на четырёх платах.
+        # подтверждённого возврата тормоза на всех модулях.
         self._neutral_inhibit = False
         # A durable pending marker prevents driving after an interrupted
         # multi-board EEPROM commit, even across an onboard-server restart.
@@ -799,7 +799,7 @@ class MasterSource:
         self._full_zero_inhibit = self._full_zero_pending_path.exists()
         self._full_zero_pending = self._full_zero_inhibit
         # Once observed, a memory fault survives cancellation/replacement in
-        # this process until all four boards have confirmed a new full zero.
+        # this process until все модули подтвердили a new full zero.
         self._full_zero_fault_latched = False
         # Fault detection and operator actions can mark the journal on
         # different threads; serialize those writes with final removal.
@@ -2240,7 +2240,7 @@ class MasterSource:
     def brake_for_control(self):
         """Queue a uniquely identified brake and return the ID to be confirmed.
 
-        A plain zero command is not proof that four USB boards have applied it:
+        A plain zero command is not proof that четыре USB-модуля применили it:
         telemetry can predate the request, or acknowledge an older brake.
         """
         if not self.serial_ready.is_set():
@@ -3293,7 +3293,7 @@ class MasterSource:
                 error = frame.get("calibError")
                 # Keep angle/deg as the step estimate used by the control stack.
                 # Измерение с датчика обратной связи (энкодер KY-040 вместо
-                # потенциометра). Если показание невалидно — UI показывает угол
+                # энкодера). Если показание невалидно — UI показывает угол
                 # по шагам и обязан это явно подписать.
                 enc_angle = frame.get("encAngle")
                 if (not frame.get("enc") or frame.get("encMode") is not True or not frame.get("cal")

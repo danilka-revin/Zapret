@@ -823,7 +823,7 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
             log.error("BMS: жду владельца проверки USB-портов колёс")
     if not config.testing and config.slam_source == "master":
         # Ярлык «Запустить робот»: сначала проверяем связь (4 платы FL/FR/RL/RR),
-        # затем один раз за запуск калибруем руль (оптодатчик, k) и потенциометры
+        # затем один раз за запуск калибруем руль (оптодатчик, k) и энкодеры
         # (pm 1 + q). Выключить: RC_AUTO_CALIBRATE=0.
         from . import auto_calibrate
         auto_calibrate.start(state)
@@ -2278,15 +2278,15 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
             return jsonify({"ok": False, "reason": "serial_unavailable"}), 503
         if request.headers.get(STEERING_COMMAND_HEADER) != STEERING_COMMAND_HEADER_VALUE:
             return jsonify({"ok": False, "reason": "request_header_required"}), 400
-        navigation.cancel("Смена режима потенциометра — маршрут остановлен.")
+        navigation.cancel("Смена режима энкодера — маршрут остановлен.")
         result, status = dispatch_pot_mode(state.source, request.get_json(silent=True))
         return jsonify(result), status
 
     @app.post("/api/kiosk_pot_hold")
     def api_kiosk_pot_hold():
-        """Активное удержание угла (ph 0/1) со всех четырёх плат.
+        """Активное удержание угла (ph 0/1) со всех модулей.
 
-        Как и смена режима потенциометра, это команда руления: заголовок
+        Как и смена режима энкодера, это команда руления: заголовок
         X-Robot-Control обязателен, маршрут отменяется, PIN на киоске не нужен.
         """
         if state is None:

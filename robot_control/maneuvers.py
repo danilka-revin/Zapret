@@ -377,7 +377,7 @@ class ManeuverRunner:
         self._elapsed = 0.0
         self._travel = {m: 0.0 for m in MODULES}
         self._sc = {}                    # последний счётчик, PPR и uptime каждого колеса
-        self._brake_id = None           # точный ACK начального STOP всех четырёх плат
+        self._brake_id = None           # точный ACK начального STOP всех модулей
         self._sent = {}                  # модуль → последний отправленный процент
         self._sent_at = 0.0
         self._steer_at = -1e9             # первая команда рулю — сразу, без паузы
@@ -768,9 +768,9 @@ class ManeuverRunner:
         elif reason == "module_offline":
             self.message = "Потеряна свежая телеметрия колеса — тяга снята."
         elif reason == "sc_firmware_required":
-            self.message = "Для одометрии нужна прошивка v17 на всех четырёх платах."
+            self.message = "Для одометрии нужна прошивка v17 на всех модулейах."
         elif reason in ("brake_firmware_required", "brake_unconfirmed"):
-            self.message = "Нет подтверждения тормоза от четырёх плат — движение не начато."
+            self.message = "Нет подтверждения тормоза от модулей — движение не начато."
         elif reason in ("sc_invalid", "sc_changed"):
             self.message = "Счётчик SC неверен или плата перезапущена — тяга снята."
         elif reason == "sc_stalled":

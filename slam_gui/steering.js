@@ -22,13 +22,13 @@
     invalid_value: 'Проверьте числа: цель и процент в допустимых пределах.',
     maneuver_busy: 'Другой манёвр уже идёт — сначала СТОП.',
     module_busy: 'Сначала остановите тягу и дождитесь, пока колёса встанут.',
-    module_offline: 'Нужна свежая телеметрия всех четырёх колёс.',
+    module_offline: 'Нужна свежая телеметрия всех колёс.',
     serial_unavailable: 'Нет связи с USB-платами.',
     not_homed: 'У колеса нет нуля — сначала калибровка по датчику.',
     steering_timeout: 'Колёса не успели встать в углы манёвра.',
     sc_firmware_required: 'Для одометрии обновите все платы до fw17.',
     brake_firmware_required: 'Нужно подтверждение тормоза всех плат fw17.',
-    brake_unconfirmed: 'Тормоз не подтверждён всеми платами.',
+    brake_unconfirmed: 'Тормоз не подтверждён всеми модулями.',
     sc_invalid: 'Нет корректных счётчиков SC.',
     sc_changed: 'Счётчик SC изменился или плата перезапустилась.',
     sc_stalled: 'Один из датчиков SC молчит — тяга снята.',
@@ -129,7 +129,7 @@
         </div>
         <section class="rc-presets" aria-label="Пресеты руления">
           <div class="rc-presets-head">
-            <div><b>Быстрые режимы</b><small>Пресет выставляет углы всех четырёх колёс в пределах <span data-rc-steer-limit>±100°</span>; тяга — кнопками «Движение» в самом низу окна.</small></div>
+            <div><b>Быстрые режимы</b><small>Пресет выставляет углы всех колёс в пределах <span data-rc-steer-limit>±100°</span>; тяга — кнопками «Движение» в самом низу окна.</small></div>
             <span id="rc-preset-status" role="status">Проверка связи…</span>
           </div>
           <div id="rc-preset-grid" class="rc-preset-grid"></div>
@@ -591,8 +591,8 @@
 
   const DRIVE_REASON_TEXT = {
     serial_unavailable: 'Нет связи с USB-мастером.',
-    module_offline: 'Нет свежей телеметрии всех четырёх модулей.',
-    drive_firmware_required: 'Обновите прошивку всех четырёх плат для тяги и watchdog.',
+    module_offline: 'Нет свежей телеметрии всех колёс.',
+    drive_firmware_required: 'Обновите прошивку всех модулей для тяги и watchdog.',
     not_homed: 'Сначала откалибруйте колёса по датчику (или задайте 0° вручную).',
     module_busy: 'Дождитесь остановки рулевых модулей.',
     steering_misaligned: 'Для тяги колёса должны смотреть в одном направлении (±2,5°).',
@@ -779,7 +779,7 @@
       // экран называет предел, который прислала плата.
       modeEl.textContent = drive.available
         ? 'Привод: ШИМ на входе «P» · тахометр SC (90 пер/об) · предел ' + max + '%'
-        : 'Привод: нет связи с платами колёс.';
+        : 'Привод: нет связи с модулями колёс.';
     }
     const supported = !!(snapshot && snapshot.steeringControl && snapshot.steeringControl.available);
     const authorizedForDrive = authorized && supported && !!drive.available;

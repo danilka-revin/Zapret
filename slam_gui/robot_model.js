@@ -149,7 +149,8 @@
   function summary(live = state()) {
     const status = live.estop ? 'E-STOP' : !live.fresh ? 'нет свежей телеметрии' : live.driving ? 'тяга активна' : 'тяга выключена';
     const angles = live.wheels.map(w => w.id + ' ' + (w.angle === null ? '—' : w.angle.toFixed(1) + '° ' +
-      (w.angleSource === 'pot' ? 'A0' : 'шаги') + (w.fault ? ' ошибка' : w.calibrating ? ' калибр.' : !w.homed ? ' без нуля' : '')));
+      ((w.angleSource === 'enc' || w.angleSource === 'pot') ? 'энкодер' : 'шаги')
+      + (w.fault ? ' ошибка' : w.calibrating ? ' калибр.' : !w.homed ? ' без нуля' : '')));
     return { status: (live.demo ? 'ДЕМО · ' : '') + status,
       rows: [angles.slice(0, 2).join('   '), angles.slice(2).join('   ')],
       targetRows: [0, 2].map(start => live.wheels.slice(start, start + 2).map(w => w.id + ' ' + (w.targetAngle == null ? '—' : w.targetAngle.toFixed(1) + '°')).join('   ')),
@@ -172,7 +173,7 @@
       ctx.fillText(rows[1], x + 8, y + 40 + index * 32, w - 16);
     });
     ctx.fillStyle = pal.text;
-    ctx.fillText('Контур — цель · заливка — A0 или шаги · — нет данных', x + 8, y + 91, w - 16);
+    ctx.fillText('Контур — цель · заливка — энкодер или шаги · — нет данных', x + 8, y + 91, w - 16);
     ctx.restore();
   }
 

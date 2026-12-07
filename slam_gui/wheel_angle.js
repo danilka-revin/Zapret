@@ -1,6 +1,7 @@
-/* Display-only wheel reading. `angle` remains the controller's step estimate;
- * `potAngle` is a separate, same-frame fw26 ADC measurement. Never feed this
- * selection back into steering, watchdog, full-zero or navigation decisions. */
+/* Показание угла колеса для отображения. `angle` — оценка контроллера по шагам;
+ * `encAngle` — отдельное измерение энкодера из того же кадра телеметрии (fw30).
+ * Никогда не использовать этот выбор в решениях по рулению, watchdog, full-zero
+ * или навигации — это только для подписи на экране. */
 (function () {
   'use strict';
   if (window.RCWheelAngle) return;
@@ -9,17 +10,20 @@
     if (!fresh || !motor || motor.online !== true) {
       return {value: null, source: 'unknown', label: 'нет свежих данных'};
     }
-    if (motor.firmware >= 26 && motor.pot === true && motor.potMode === true &&
-        motor.homed === true && !motor.calibrating && motor.fullZeroFault === false && number(motor.potAngle) &&
-        Math.abs(motor.potAngle) <= 180) {
-      return {value: motor.potAngle, source: 'pot', label: 'энкодер A0'};
+    const encOn = motor.enc === true || motor.pot === true;
+    const encMode = motor.encMode === true || motor.potMode === true;
+    const encAngle = number(motor.encAngle) ? motor.encAngle : motor.potAngle;
+    if (motor.firmware >= 26 && encOn && encMode &&
+        motor.homed === true && !motor.calibrating && motor.fullZeroFault === false && number(encAngle) &&
+        Math.abs(encAngle) <= 180) {
+      return {value: encAngle, source: 'enc', label: 'энкодер KY-040'};
     }
     const value = number(motor.angle) ? motor.angle : null;
     if (value === null) return {value: null, source: 'unknown', label: 'нет угла'};
-    const reason = motor.potMode === false ? 'датчик выключен'
-      : motor.pot === false ? 'датчик не готов'
-      : motor.firmware < 26 ? 'для угла A0 нужна fw26'
-      : 'нет достоверного угла A0';
+    const reason = encMode === false ? 'доводка выключена'
+      : !encOn ? 'энкодер не откалиброван'
+      : motor.firmware < 26 ? 'нужна fw26+ для угла с датчика'
+      : 'нет достоверного угла с энкодера';
     return {value, source: 'steps', label: 'по шагам · ' + reason};
   }
   window.RCWheelAngle = {read};
