@@ -1416,6 +1416,23 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
     def kiosk():
         return _send(KIOSK_PAGE)
 
+    # Статические файлы бортового экрана (JS/CSS/картинки): отдаём напрямую из slam_gui/,
+    # без кэширования, чтобы после обновления интерфейс сразу подхватывал новые скрипты.
+    @app.get("/<path:name>")
+    def static_kiosk_file(name: str):
+        import os
+        # Защита от обхода каталога
+        safe_name = os.path.normpath(name).lstrip("/\\")
+        if safe_name.startswith("..") or os.path.isabs(safe_name):
+            return jsonify(ok=False, error="недопустимый путь"), 400
+        target = GUI_DIR / safe_name
+        if not target.is_file():
+            return jsonify(ok=False, error="файл не найден"), 404
+        # Не перехватываем уже объявленные API/страницы — Flask проверяет
+        # маршруты в порядке регистрации; если дошли до catch-all, значит
+        # больше конкретного маршрута на этот путь нет.
+        return _send(safe_name)
+
     @app.get("/devices")
     def device_page():
         return _send("devices.html")

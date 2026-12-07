@@ -1341,6 +1341,21 @@ def create_blueprint(state, guard=None, *, csrf_header_ok=None,
 
     bp.add_url_rule("/index.html", endpoint="console_page", view_func=guard(console))
 
+    # Статические файлы интерфейса (JS/CSS/изображения) — всё лежит в slam_gui/,
+    # отдаём их напрямую с no-store, чтобы после обновления не оставалась старая
+    # версия скриптов/стилей из кэша браузера.
+    @bp.get("/<path:name>")
+    @guard
+    def static_file(name: str):
+        # Защита от обхода пути: не даём вылезти из каталога slam_gui наверх
+        safe_name = os.path.normpath(name).lstrip("/\\")
+        if safe_name.startswith("..") or os.path.isabs(safe_name):
+            return jsonify(ok=False, error="недопустимый путь"), 400
+        target = GUI_DIR / safe_name
+        if not target.is_file():
+            return jsonify(ok=False, error="файл не найден"), 404
+        return _send(safe_name)
+
     @bp.get("/scan")
     @guard
     def scan_screen():
