@@ -417,6 +417,31 @@ def _steering_command(source, body):
     return failure, status
 
 
+def dispatch_freewheel(source, body):
+    """Разблокировать/заблокировать руль одного модуля (ENA=LOW/HIGH)."""
+    if estop_latch.latched() is not None:
+        return {"ok": False, "reason": "estop"}, 409
+    if not isinstance(body, dict) or set(body) != {"module", "free"}:
+        return {"ok": False, "reason": "payload"}, 400
+    module = str(body.get("module") or "").upper()
+    if module not in {"FL", "FR", "RL", "RR"}:
+        return {"ok": False, "reason": "invalid_module"}, 400
+    free = bool(body.get("free"))
+    # Снимаем тягу перед разблокировкой: иначе ENA=LOW отключится под моментом
+    drive_cmd = getattr(source, "drive", None)
+    if callable(drive_cmd) and free:
+        try: drive_cmd(0)
+        except Exception: pass
+    method = getattr(source, "freewheel_module", None)
+    if callable(method):
+        result = method(module, free)
+        if isinstance(result, dict) and result.get("ok"):
+            return {"ok": True, "module": module, "free": free}, 200
+        reason = (result or {}).get("reason", "command_failed")
+        return {"ok": False, "reason": reason}, 409
+    return {"ok": False, "reason": "control_not_supported"}, 409
+
+
 def dispatch_steering_zero(source, body):
     """Проверить payload и поставить в очередь программный ноль одного модуля."""
     result, status = _steering_zero(source, body)

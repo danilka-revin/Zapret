@@ -410,6 +410,25 @@ void handleCommand(char *line) {
     haltSteer(0); haltSteer(1);
     Serial.println(F("# MODULE: Тормоз"));
   }
+  // Разблокировка/блокировка руля: free/unfree колеса
+  // Пример: uFL 1 (разблокировать FL — ENA=LOW, можно вертеть рукой), uFL 0 (заблокировать)
+  else if (line[0] == 'u' || line[0] == 'U') {
+    char wname[4] = {0}; int unlock = 0;
+    if (sscanf(line+1, "%3s %d", wname, &unlock) == 2) {
+      int idx = -1;
+      if (strcasecmp(wname, WHEEL1_NAME) == 0) idx = 0;
+      else if (strcasecmp(wname, WHEEL2_NAME) == 0) idx = 1;
+      if (idx >= 0) {
+        haltSteer(idx);
+        const int ena_pin = (idx == 0) ? WHEEL1_STEP_ENA : WHEEL2_STEP_ENA;
+        digitalWrite(ena_pin, unlock ? !ENA_LEVEL : ENA_LEVEL);
+        Serial.print(F("# MODULE: "));
+        Serial.print(wname);
+        Serial.println(unlock ? F(" разблокирован (рукой можно поворачивать)")
+                              : F(" заблокирован (удержание)"));
+      }
+    }
+  }
   // Включить/выключить энкодеры (e1/e0)
   else if (line[0] == 'e' || line[0] == 'E') {
     if (line[1] == '1') {

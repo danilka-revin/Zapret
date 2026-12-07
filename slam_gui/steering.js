@@ -142,7 +142,14 @@
         </section>
         <div class="rc-steering-grid">${IDS.map((id) => `
           <article class="rc-steering-card" data-rc-steering="${id}">
-            <header><b>${id}<small>${WHEEL_NAMES[id]}</small></b><span data-status>нет связи</span></header>
+            <header>
+              <b>${id}<small>${WHEEL_NAMES[id]}</small></b>
+              <label class="rc-freewheel-toggle" title="При включении руль разблокирован — можно поворачивать колесо рукой. Команды поворота не выполняются.">
+                <input type="checkbox" data-freewheel disabled>
+                <span>Свободно</span>
+              </label>
+              <span data-status>нет связи</span>
+            </header>
             <div class="wheel-port"><span>USB</span><span data-port>—</span></div>
             <div class="rc-steering-values"><span>Сейчас <b data-current>—</b></span><span>Цель <b data-target>0°</b></span></div>
             <div class="rc-angle-source" data-angle-source>нет свежих данных</div>
@@ -924,6 +931,36 @@
     card.querySelector('[data-send]').addEventListener('click', () => void sendAngle(id));
     card.querySelector('[data-origin]').addEventListener('click', () => void setZero(id));
     card.querySelector('[data-calib]').addEventListener('click', () => void calibrate(id));
+    const freewheel = card.querySelector('[data-freewheel]');
+    if (freewheel) freewheel.addEventListener('change', () => void toggleFreewheel(id, freewheel.checked));
+  }
+
+  async function toggleFreewheel(id, unlocked) {
+    const card = document.querySelector('[data-rc-steering="' + id + '"]');
+    if (!card) return;
+    if (!authorized) {
+      if (card.querySelector('[data-freewheel]')) card.querySelector('[data-freewheel]').checked = false;
+      alert('Сначала разблокируйте PIN.');
+      return;
+    }
+    try {
+      const { response, body } = await json('api/kiosk_freewheel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Robot-Control': 'steering' },
+        body: JSON.stringify({ module: id, free: unlocked })
+      });
+      if (!response.ok || !body.ok) {
+        if (card.querySelector('[data-freewheel]')) card.querySelector('[data-freewheel]').checked = !unlocked;
+        const msg = card.querySelector('[data-message]');
+        if (msg) { msg.textContent = (body && (body.error || body.reason)) || 'Не удалось переключить'; }
+      } else {
+        card.classList.toggle('freewheel', !!unlocked);
+        const msg = card.querySelector('[data-message]');
+        if (msg) msg.textContent = unlocked ? 'Руль разблокирован — можно поворачивать рукой' : 'Руль заблокирован';
+      }
+    } catch (e) {
+      if (card.querySelector('[data-freewheel]')) card.querySelector('[data-freewheel]').checked = !unlocked;
+    }
   }
 
   async function unlock() {

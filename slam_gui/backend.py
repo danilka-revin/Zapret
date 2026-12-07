@@ -1486,6 +1486,30 @@ class MasterSource:
             return result
         return {"ok": True, "queued": True, "module": module}
 
+    def freewheel_module(self, module, free, now=None):
+        """Разблокировать (ENA=LOW, free=True) или заблокировать (ENA=HIGH, free=False) руль."""
+        module = str(module or "").upper()
+        if module not in MODULE_TITLES:
+            return {"ok": False, "reason": "invalid_module"}
+        if not self.serial_ready.is_set():
+            return {"ok": False, "reason": "serial_unavailable"}
+        now = time.time() if now is None else now
+        with self.lock:
+            entry = self.frames.get(module)
+            drive_active = self._module_drive_active(module)
+        if drive_active:
+            return {"ok": False, "reason": "module_busy"}
+        if entry is None or now - entry[1] >= self.STALE_S:
+            return {"ok": False, "reason": "module_offline"}
+        frame = entry[0]
+        if frame.get("moving") or frame.get("calib") or frame.get("cycle"):
+            return {"ok": False, "reason": "module_busy"}
+        # Снимаем тягу перед разблокировкой, чтобы ENA не отключился под моментом
+        if free:
+            self.drive(0, now)
+        command = ("u%s %d\n" % (module, 1 if free else 0)).encode("ascii")
+        return self._queue_motion(command)
+
     def drive_limit_percent(self, now=None):
         """Действующий предел тяги: минимум из присланных платами, не выше сервера.
 

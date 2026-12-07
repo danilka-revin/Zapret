@@ -2260,6 +2260,18 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
         result, status = dispatch_steering_zero(state.source, request.get_json(silent=True))
         return jsonify(result), status
 
+    @app.post("/api/kiosk_freewheel")
+    def api_kiosk_freewheel():
+        if state is None:
+            return jsonify({"ok": False, "error": "no source"}), 503
+        if request.headers.get(STEERING_COMMAND_HEADER) != STEERING_COMMAND_HEADER_VALUE:
+            return jsonify({"ok": False, "reason": "request_header_required"}), 400
+        if bool((request.get_json(silent=True) or {}).get("free")):
+            navigation.cancel("Разблокировка руля — автономный маршрут остановлен.")
+        from robot_control.slam import dispatch_freewheel
+        result, status = dispatch_freewheel(state.source, request.get_json(silent=True))
+        return jsonify(result), status
+
     @app.post("/api/kiosk_pot_mode")
     def api_kiosk_pot_mode():
         if state is None:
