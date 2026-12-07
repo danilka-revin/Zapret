@@ -1127,7 +1127,8 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
     motion_routes = track_rivals | {
         "/api/kiosk_neutral", "/api/kiosk_drive", "/api/kiosk_keyboard", "/api/kiosk_steer",
         "/api/kiosk_zero", "/api/kiosk_calibrate", "/api/kiosk_pot_mode",
-        "/api/kiosk_pot_hold", "/api/kiosk_maneuver",
+        "/api/kiosk_pot_hold", "/api/kiosk_enc_mode", "/api/kiosk_enc_hold",
+        "/api/kiosk_maneuver",
         "/api/kiosk_maneuver_config", "/api/navigation/start", "/api/navigation/resume",
         "/api/navigation/cancel", "/api/navigation/estop", "/api/estop", "/api/estop/release",
         "/api/exploration/start", "/api/exploration/stop", "/api/system/stop",
@@ -1234,6 +1235,7 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
         if request.method == "POST" and request.path in {
             "/api/kiosk_drive", "/api/kiosk_steer", "/api/kiosk_zero",
             "/api/kiosk_calibrate", "/api/kiosk_pot_mode", "/api/kiosk_pot_hold",
+            "/api/kiosk_enc_mode", "/api/kiosk_enc_hold",
             # Geometry must never change underneath an armed keyboard pivot.
             "/api/kiosk_maneuver", "/api/kiosk_maneuver_config",
             "/api/estop", "/api/navigation/start", "/api/navigation/resume",
@@ -2272,23 +2274,18 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
         result, status = dispatch_freewheel(state.source, request.get_json(silent=True))
         return jsonify(result), status
 
-    @app.post("/api/kiosk_pot_mode")
-    def api_kiosk_pot_mode():
+    def _enc_mode_impl():
         if state is None:
             return jsonify({"ok": False, "reason": "serial_unavailable"}), 503
         if request.headers.get(STEERING_COMMAND_HEADER) != STEERING_COMMAND_HEADER_VALUE:
             return jsonify({"ok": False, "reason": "request_header_required"}), 400
         navigation.cancel("Смена режима энкодера — маршрут остановлен.")
+        # dispatch_pot_mode — это псевдоним для режима энкодера (set_enc_mode);
+        # имя сохранено для обратной совместимости клиентов.
         result, status = dispatch_pot_mode(state.source, request.get_json(silent=True))
         return jsonify(result), status
 
-    @app.post("/api/kiosk_pot_hold")
-    def api_kiosk_pot_hold():
-        """Активное удержание угла (ph 0/1) со всех модулей.
-
-        Как и смена режима энкодера, это команда руления: заголовок
-        X-Robot-Control обязателен, маршрут отменяется, PIN на киоске не нужен.
-        """
+    def _enc_hold_impl():
         if state is None:
             return jsonify({"ok": False, "reason": "serial_unavailable"}), 503
         if request.headers.get(STEERING_COMMAND_HEADER) != STEERING_COMMAND_HEADER_VALUE:
@@ -2296,6 +2293,29 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
         navigation.cancel("Активное удержание угла — маршрут остановлен.")
         result, status = dispatch_pot_hold(state.source, request.get_json(silent=True))
         return jsonify(result), status
+
+    @app.post("/api/kiosk_pot_mode")
+    def api_kiosk_pot_mode():
+        return _enc_mode_impl()
+
+    @app.post("/api/kiosk_enc_mode")
+    def api_kiosk_enc_mode():
+        """То же, что /api/kiosk_pot_mode — новое имя (энкодер вместо потенциометра)."""
+        return _enc_mode_impl()
+
+    @app.post("/api/kiosk_pot_hold")
+    def api_kiosk_pot_hold():
+        """Активное удержание угла (eh 0/1) со всех модулей.
+
+        Как и смена режима энкодера, это команда руления: заголовок
+        X-Robot-Control обязателен, маршрут отменяется, PIN на киоске не нужен.
+        """
+        return _enc_hold_impl()
+
+    @app.post("/api/kiosk_enc_hold")
+    def api_kiosk_enc_hold():
+        """Синоним /api/kiosk_pot_hold — новое имя."""
+        return _enc_hold_impl()
 
     @app.post("/api/kiosk_maneuver")
     def api_kiosk_maneuver():

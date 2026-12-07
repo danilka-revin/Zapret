@@ -45,7 +45,7 @@
 //#define MODULE_TYPE REAR
 
 // Скорость порта и прочие константы
-#define SERIAL_BAUD               11520
+#define SERIAL_BAUD               115200
 #define FIRMWARE_PROTOCOL         30     // версия прошивки (двойной модуль)
 #define SERIAL_LINE_CAPACITY      96
 #define FAST_TELEMETRY_PERIOD_MS  30     // @F каждые 30 мс
@@ -270,6 +270,9 @@ void set_drive(Wheel& wh, int percent) {
 ISR(TIMER2_COMPA_vect) {
   for (uint8_t i = 0; i < 2; ++i) {
     Wheel& wh = w[i];
+    // Encoder debounce MUST tick every ISR tick (even when stopped), otherwise
+    // debounce counter stays >0 forever and further encoder edges are ignored.
+    if (wh.enc_debounce) wh.enc_debounce--;
     // оптодатчик
     if (wh.opto_watch != OPTO_WATCH_NONE) {
       bool active = (digitalRead(wh.opto_pin) == LOW);
@@ -301,7 +304,6 @@ ISR(TIMER2_COMPA_vect) {
       wh.step += wh.step_dir;
       if (wh.step == wh.target_step) wh.is_moving = false;
     }
-    if (wh.enc_debounce) wh.enc_debounce--;
   }
 }
 
@@ -428,28 +430,36 @@ void enc_calibrate_zero(Wheel& wh) {
 void enc_tick(Wheel& wh) {
   if (!encoders_enabled_global || !wh.enc_mode) return;
   if (!wh.enc_calibrated) return;
-  if (wh.calib_running || wh.is_moving) return;
+  if (wh.calib_running || wh.is_moving) {
+    // Пока движется или калибруется — засечём момент старта коррекции на потом
+    if (wh.is_moving) wh.enc_hold_check_ms = millis() + ENC_HOLD_SETTLE_MS;
+    return;
+  }
   uint32_t now = millis();
-  if (wh.enc_hold && (int32_t)(now - wh.enc_hold_check_ms) < 0) return;
-  float cur_deg; int32_t cur_step, tgt_step;
+  if ((int32_t)(now - wh.enc_hold_check_ms) < 0) return;
+  int32_t cur_step, tgt_step;
   noInterrupts();
   cur_step = wh.step;
   tgt_step = wh.enc_hold ? wh.enc_hold_target_step : wh.target_step;
   interrupts();
-  cur_deg = steps_to_deg(cur_step - wh.zero_step);
   float enc_deg = enc_angle_deg(wh);
-  float err = enc_deg - steps_to_deg(tgt_step - wh.zero_step);
-  if (wh.enc_hold) {
-    if (fabs(err) >= ENC_CORRECTION_THRESHOLD_DEG) {
-      // Подтягиваем на 1 шаг в нужную сторону
-      int32_t adj = (err > 0) ? -1 : 1;
-      noInterrupts();
-      wh.target_step = wh.enc_hold_target_step;
-      interrupts();
-      start_steer(wh, cur_step + adj, STEP_PULSE_PERIOD_US, OPTO_WATCH_NONE);
-    }
-    wh.enc_hold_check_ms = now + ENC_CORRECTION_PERIOD_MS;
+  float tgt_deg = steps_to_deg(tgt_step - wh.zero_step);
+  float err = enc_deg - tgt_deg;
+  // Коррекция работает и в режиме em=1 (feedback после поворота), и при eh=1
+  // (непрерывное удержание на цели). Без неё при проскальзывании шаговика
+  // колесо останется не там — это и есть «автодоводка» по энкодеру.
+  bool should_correct = wh.enc_hold || wh.enc_feedback_pending;
+  if (should_correct && fabs(err) >= ENC_CORRECTION_THRESHOLD_DEG) {
+    int32_t adj = (err > 0) ? -1 : 1;
+    noInterrupts();
+    wh.target_step = tgt_step;
+    interrupts();
+    start_steer(wh, cur_step + adj, STEP_PULSE_PERIOD_US, OPTO_WATCH_NONE);
+  } else if (fabs(err) < ENC_CORRECTION_THRESHOLD_DEG / 2.0f) {
+    // Доехали до цели по энкодеру — снимаем флаг ожидания feedback.
+    wh.enc_feedback_pending = false;
   }
+  wh.enc_hold_check_ms = now + ENC_CORRECTION_PERIOD_MS;
 }
 
 // ---- калибровка (автомат состояний) ----
@@ -819,8 +829,11 @@ void handle_line(char* line) {
     return;
   }
   if (strcasecmp(cmd,"t")==0 || strcasecmp(cmd,"v")==0) {
-    if (target) { exec_local(*target,"t",arg1?arg1:""); return; }
-    for (uint8_t i=0; i<2; ++i) exec_local(w[i],"t",arg1?arg1:"");
+    // "t" — процент тяги, "v" — прямое значение servo.write. На fw30 двойного
+    // модуля они делят парсер в exec_local: подставляем реальную команду.
+    const char* actual = (strcasecmp(cmd,"v")==0) ? "v" : "t";
+    if (target) { exec_local(*target, actual, arg1?arg1:""); return; }
+    for (uint8_t i=0; i<2; ++i) exec_local(w[i], actual, arg1?arg1:"");
     return;
   }
   if (strcasecmp(cmd,"u")==0) {

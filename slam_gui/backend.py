@@ -2240,7 +2240,7 @@ class MasterSource:
     def brake_for_control(self):
         """Queue a uniquely identified brake and return the ID to be confirmed.
 
-        A plain zero command is not proof that четыре USB-модуля применили it:
+        A plain zero command is not proof that every wheel applied it:
         telemetry can predate the request, or acknowledge an older brake.
         """
         if not self.serial_ready.is_set():
@@ -2834,7 +2834,7 @@ class MasterSource:
                 memory_fault_epoch = self._full_zero_fault_epoch
                 self._full_zero_inhibit = True
                 self.brake_for_keyboard()
-            elif fresh and self._full_zero_inhibit:
+            elif fresh_module and self._full_zero_inhibit:
                 # A board can be identified after the fault/STOP was first
                 # observed. Stop its steering too before its writer starts.
                 try:
@@ -4232,7 +4232,9 @@ def launch_kiosk(url):
 
 def make_source(kind, ports):
     if kind == "serial":
-        return SerialSource(ports or ["/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyUSB2", "/dev/ttyUSB3"])
+        # Два двухканальных модуля fw30 = 2 USB-порта. Если не указали — открываем
+        # /dev/ttyUSB0 и /dev/ttyUSB1; остальные порты (лидар, BMS) сканер не трогает.
+        return SerialSource(ports or ["/dev/ttyUSB0", "/dev/ttyUSB1"])
     if kind == "ros":
         return RosSource()
     if kind == "auto":
