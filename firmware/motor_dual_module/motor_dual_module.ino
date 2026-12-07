@@ -171,14 +171,19 @@ struct Wheel {
   volatile uint32_t tach_last_edge_us;
   uint16_t          rpm_x10;
   uint16_t          tach_hz;
-  // ---- энкодер ----
+  // ---- энкодер KY-040 (замена потенциометра) ----
   const int         enc_clk_pin, enc_dt_pin;
   volatile int32_t  enc_ticks;
   volatile uint8_t  enc_last_clk;
   volatile uint8_t  enc_last_dt;
   volatile uint8_t  enc_debounce;
-  int32_t           enc_zero;
-  bool              enc_enabled;
+  int32_t           enc_zero_ticks;       // тики энкодера в положении 0°
+  bool              enc_calibrated;       // ноль энкодера задан (q)
+  bool              enc_mode;             // em=1: доводка угла по энкодеру
+  bool              enc_hold;             // eh=1: активное непрерывное удержание
+  bool              enc_feedback_pending; // ждать доводки после команды поворота
+  int32_t           enc_hold_target_step; // целевые шаги, к которым тянем
+  uint32_t          enc_hold_check_ms;    // следующая проверка дрейфа
   // ---- монитор ----
   const char* const name;
   uint32_t          brake_id;
@@ -192,6 +197,9 @@ Wheel w[2] = {
     .pwm_pin=W1_BLDC_PWM, .bldc_dir_pin=W1_BLDC_DIR, .brk_pin=W1_BLDC_BRAKE, .sc_pin=W1_BLDC_SC,
     .dir_invert=false,
     .enc_clk_pin=W1_ENC_CLK, .enc_dt_pin=W1_ENC_DT,
+    .enc_zero_ticks=0, .enc_calibrated=false,
+    .enc_mode=false, .enc_hold=false,
+    .enc_feedback_pending=false, .enc_hold_target_step=0, .enc_hold_check_ms=0,
     .name=WHEEL1_NAME,
   },
   {// колесо 2 — правое
@@ -200,6 +208,9 @@ Wheel w[2] = {
     .pwm_pin=W2_BLDC_PWM, .bldc_dir_pin=W2_BLDC_DIR, .brk_pin=W2_BLDC_BRAKE, .sc_pin=W2_BLDC_SC,
     .dir_invert=(WHEEL2_INVERT_DIR != 0),
     .enc_clk_pin=W2_ENC_CLK, .enc_dt_pin=W2_ENC_DT,
+    .enc_zero_ticks=0, .enc_calibrated=false,
+    .enc_mode=false, .enc_hold=false,
+    .enc_feedback_pending=false, .enc_hold_target_step=0, .enc_hold_check_ms=0,
     .name=WHEEL2_NAME,
   },
 };
@@ -290,9 +301,7 @@ ISR(TIMER2_COMPA_vect) {
       wh.step += wh.step_dir;
       if (wh.step == wh.target_step) wh.is_moving = false;
     }
-#if USE_ENCODERS
     if (wh.enc_debounce) wh.enc_debounce--;
-#endif
   }
 }
 
@@ -314,7 +323,6 @@ void tach0ISR() { tach_isr(&w[0]); }
 void tach1ISR() { tach_isr(&w[1]); }
 
 // ------- Энкодеры -------
-#if USE_ENCODERS
 void enc_isr(Wheel* wh) {
   uint8_t clk = digitalRead(wh->enc_clk_pin);
   uint8_t dt  = digitalRead(wh->enc_dt_pin);
@@ -326,7 +334,23 @@ void enc_isr(Wheel* wh) {
 }
 void enc0ISR() { enc_isr(&w[0]); }
 void enc1ISR() { enc_isr(&w[1]); }
-#endif
+
+// Подключить/отключить прерывания энкодера (по e0/e1)
+void encoders_attach(bool on) {
+  if (on) {
+    attachInterrupt(digitalPinToInterrupt(W1_ENC_CLK), enc0ISR, CHANGE);
+    attachInterrupt(digitalPinToInterrupt(W2_ENC_CLK), enc1ISR, CHANGE);
+    noInterrupts();
+    w[0].enc_ticks = 0; w[0].enc_last_clk = digitalRead(W1_ENC_CLK);
+    w[0].enc_last_dt = digitalRead(W1_ENC_DT);
+    w[1].enc_ticks = 0; w[1].enc_last_clk = digitalRead(W2_ENC_CLK);
+    w[1].enc_last_dt = digitalRead(W2_ENC_DT);
+    interrupts();
+  } else {
+    detachInterrupt(digitalPinToInterrupt(W1_ENC_CLK));
+    detachInterrupt(digitalPinToInterrupt(W2_ENC_CLK));
+  }
+}
 
 // ======================== УПРАВЛЕНИЕ РУЛЁМ ================================
 void halt_steer(Wheel& wh) {
@@ -360,7 +384,10 @@ void start_steer(Wheel& wh, int32_t target, uint16_t period_us, uint8_t watch) {
 void steer_deg(Wheel& wh, float deg) {
   deg = constrain(deg, -STEER_LIMIT_DEG, STEER_LIMIT_DEG);
   wh.moving_confirm = true;
-  start_steer(wh, wh.zero_step + deg_to_steps(deg), STEP_PULSE_PERIOD_US, OPTO_WATCH_NONE);
+  int32_t tgt = wh.zero_step + deg_to_steps(deg);
+  wh.enc_hold_target_step = tgt;
+  wh.enc_feedback_pending = true;
+  start_steer(wh, tgt, STEP_PULSE_PERIOD_US, OPTO_WATCH_NONE);
 }
 
 void set_zero_here(Wheel& wh) {
@@ -374,6 +401,55 @@ void freewheel(Wheel& wh, bool unlock) {
   halt_steer(wh);
   if (unlock) set_drive(wh, 0); // снимаем тягу
   digitalWrite(wh.ena_pin, unlock ? !STEP_ENABLE_LEVEL : STEP_ENABLE_LEVEL);
+}
+
+// ---- энкодер KY-040 (обратная связь по углу) ----
+// Угол по энкодеру в градусах. Только при откалиброванном нуле и включённом em.
+float enc_angle_deg(Wheel& wh) {
+  if (!encoders_enabled_global || !wh.enc_calibrated) return 0.0f;
+  int32_t ticks;
+  noInterrupts(); ticks = wh.enc_ticks - wh.enc_zero_ticks; interrupts();
+  return (float)ticks / (float)ENCODER_TICKS_PER_DEG;
+}
+
+// Принять текущее положение энкодера за ноль (команда q, колесо стоит в 0°).
+void enc_calibrate_zero(Wheel& wh) {
+  if (!encoders_enabled_global) return;
+  noInterrupts(); wh.enc_zero_ticks = wh.enc_ticks; interrupts();
+  wh.enc_calibrated = true;
+}
+
+// Коррекция дрейфа по энкодеру: если угол по энкодеру отличается от целевого
+// больше чем на ENC_CORRECTION_THRESHOLD_DEG — подтянуть шаговик.
+#define ENC_CORRECTION_THRESHOLD_DEG  0.8f
+#define ENC_CORRECTION_PERIOD_MS      80
+#define ENC_HOLD_SETTLE_MS            150
+
+void enc_tick(Wheel& wh) {
+  if (!encoders_enabled_global || !wh.enc_mode) return;
+  if (!wh.enc_calibrated) return;
+  if (wh.calib_running || wh.is_moving) return;
+  uint32_t now = millis();
+  if (wh.enc_hold && (int32_t)(now - wh.enc_hold_check_ms) < 0) return;
+  float cur_deg; int32_t cur_step, tgt_step;
+  noInterrupts();
+  cur_step = wh.step;
+  tgt_step = wh.enc_hold ? wh.enc_hold_target_step : wh.target_step;
+  interrupts();
+  cur_deg = steps_to_deg(cur_step - wh.zero_step);
+  float enc_deg = enc_angle_deg(wh);
+  float err = enc_deg - steps_to_deg(tgt_step - wh.zero_step);
+  if (wh.enc_hold) {
+    if (fabs(err) >= ENC_CORRECTION_THRESHOLD_DEG) {
+      // Подтягиваем на 1 шаг в нужную сторону
+      int32_t adj = (err > 0) ? -1 : 1;
+      noInterrupts();
+      wh.target_step = wh.enc_hold_target_step;
+      interrupts();
+      start_steer(wh, cur_step + adj, STEP_PULSE_PERIOD_US, OPTO_WATCH_NONE);
+    }
+    wh.enc_hold_check_ms = now + ENC_CORRECTION_PERIOD_MS;
+  }
 }
 
 // ---- калибровка (автомат состояний) ----
@@ -460,8 +536,9 @@ void format_deg(int32_t step_from_zero, char* out, uint8_t cap) {
 void send_tlm(Wheel& wh) {
   char line[TLM_LINE_CAPACITY];
   char deg_s[12], tgt_s[12];
-  int32_t cur_step, tgt_step;
+  int32_t cur_step, tgt_step, enc_tick_delta;
   bool moving, calib_now, opto_hit;
+  bool enc_ready, enc_mode_on, enc_hold_on;
   uint32_t edges;
   uint16_t rpm_x10;
   noInterrupts();
@@ -469,26 +546,30 @@ void send_tlm(Wheel& wh) {
   moving = wh.is_moving; calib_now = wh.calib_running;
   opto_hit = digitalRead(wh.opto_pin) == LOW;
   edges = wh.tach_edges; rpm_x10 = wh.rpm_x10;
+  enc_ready = encoders_enabled_global && wh.enc_calibrated;
+  enc_mode_on = wh.enc_mode;
+  enc_hold_on = wh.enc_hold;
+  enc_tick_delta = enc_ready ? (wh.enc_ticks - wh.enc_zero_ticks) : 0;
   interrupts();
   format_deg(cur_step - wh.zero_step, deg_s, sizeof(deg_s));
   format_deg(tgt_step - wh.zero_step, tgt_s, sizeof(tgt_s));
+  int enc_c = (int32_t)((float)enc_tick_delta / (float)ENCODER_TICKS_PER_DEG * 100.0f);
   int n = snprintf(line, sizeof(line),
     "@TLM mod=%s deg=%s tgt=%s moving=%d cal=%d cycle=0 calib=%d opto=%d home=%s err=%u "
-    "drive=%d fw=%u pot=0 pm=0 ph=0 zfault=0 tach=0 dmax=%u sv=%u duty=%u "
+    "drive=%d fw=%u enc=%d em=%d eh=%d zfault=0 tach=0 dmax=%u sv=%u duty=%u "
     "sc_rpm=%u.%u sc_hz=%u sc_ppr=%u sc_count=%lu sc_recent=%u "
-    "brake_id=%lu neutral_id=%lu neutral_lock=%u live_id=%lu live_seq=%lu t=%lu pa=%d",
+    "brake_id=%lu neutral_id=%lu neutral_lock=%u live_id=%lu live_seq=%lu t=%lu en=%ld",
     wh.name, deg_s, tgt_s, moving?1:0, wh.calibrated?1:0, calib_now?1:0, opto_hit?1:0,
     wh.calibrated ? "opto" : "none", 0, (int)wh.drive_percent, (unsigned)FIRMWARE_PROTOCOL,
+    enc_ready?1:0, enc_mode_on?1:0, enc_hold_on?1:0,
     (unsigned)DRIVE_MAX_PERCENT,
-    // sv — угол Servo.write в старом формате (0=стоп, 180=полный).
     (unsigned)map(wh.servo_us, 1500, 2000, 0, 180),
-    // duty — промилле от 0 (нейтраль) до 1000 (полный газ).
     (unsigned)map(wh.servo_us, 1500, 2000, 0, 1000),
     (unsigned)(rpm_x10/10), (unsigned)(rpm_x10%10), (unsigned)wh.tach_hz,
     (unsigned)TACH_EDGES_PER_REV, (unsigned long)edges,
     (wh.tach_has_edge && (micros() - wh.tach_last_edge_us < TACH_MAX_SILENCE_US))?1:0,
     (unsigned long)wh.brake_id, (unsigned long)neutral_id, neutral_locked?1:0,
-    (unsigned long)live_id, (unsigned long)live_seq, (unsigned long)millis(), -1);
+    (unsigned long)live_id, (unsigned long)live_seq, (unsigned long)millis(), (long)enc_c);
   if (n < 0 || n >= (int)sizeof(line)-10) return;
   uint16_t crc = crc16(line, n);
   snprintf(line + n, sizeof(line) - n, " crc=%04X\r\n", (unsigned)crc);
@@ -500,15 +581,24 @@ void send_fast_tlm(Wheel& wh) {
   int32_t cur = wh.step, tgt = wh.target_step;
   bool opto_hit = digitalRead(wh.opto_pin) == LOW;
   bool cal_now = wh.calib_running;
-  // 0x20 = STATUS_HOME_OPTO (ноль по оптодатчику). В fw30 это всегда так,
-  // если колесо откалибровано — ручного нуля нет в этой версии.
-  uint16_t status = 0x0040   // STATUS_V2 — признак fw22+ кадра
-                  | 0x2000   // STATUS_POT_MODE_SUPPORTED
+  bool enc_ready = encoders_enabled_global && wh.enc_calibrated;
+  bool enc_on = wh.enc_mode;
+  bool enc_h = wh.enc_hold;
+  // Биты статуса совпадают по семантике с fw22+, но вместо pot* — enc*:
+  //   0x2000 = em/eh поддерживаются (STATUS_ENC_MODE_SUPPORTED)
+  //   0x1000 = enc_mode активен (em=1)
+  //   0x80   = энкодер откалиброван и работает (enc=1)
+  //   0x8000 = активное удержание по энкодеру (eh=1)
+  //   0x20   = ноль по оптодатчику
+  uint16_t status = 0x0040   // STATUS_V2
+                  | 0x2000   // enc-mode поддерживается (аналог STATUS_POT_MODE_SUPPORTED)
                   | (wh.is_moving?0x01:0)
                   | (wh.calibrated?0x02:0)
                   | (cal_now?0x04:0)
                   | (opto_hit?0x08:0)
-                  | (wh.calibrated?0x20:0);  // home=opto
+                  | (enc_ready && enc_on ? (0x80 | 0x1000) : 0)
+                  | (wh.calibrated?0x20:0)
+                  | (enc_h ? 0x8000 : 0);
   uint32_t edges = wh.tach_edges;
   interrupts();
   int deg_c = (int32_t)(steps_to_deg(cur - wh.zero_step) * 100);
@@ -538,7 +628,16 @@ void send_fast_tlm(Wheel& wh) {
   Serial.print(live_id); Serial.print(' ');
   Serial.print(live_seq); Serial.print(' ');
   Serial.print(millis()); Serial.print(' ');
-  Serial.println(-1);
+  // en= — угол по энкодеру в сотых градуса (аналог pa= для потенциометра)
+  int enc_c = 0;
+  if (enc_ready) {
+    int32_t delta;
+    noInterrupts(); delta = wh.enc_ticks - wh.enc_zero_ticks; interrupts();
+    enc_c = (int32_t)((float)delta / (float)ENCODER_TICKS_PER_DEG * 100.0f);
+  } else {
+    enc_c = (int32_t)(steps_to_deg(cur - wh.zero_step) * 100);  // запас: угол по шагам
+  }
+  Serial.println(enc_c);
 }
 
 // ---- разбор команды ----
@@ -559,7 +658,7 @@ void handle_line(char* line) {
     Serial.print(MODULE_TYPE==FRONT ? "FRONT" : "REAR");
     Serial.print(F(" fw ")); Serial.print(FIRMWARE_PROTOCOL);
     Serial.print(F(" (")); Serial.print(w[0].name); Serial.print('+'); Serial.print(w[1].name);
-    Serial.println(F("): w <name> deg | t <name> % | b | k | z | s q | n | u <name> 0|1 | e0|1"));
+    Serial.println(F("): w <name> deg | t <name> % | b | k | q | z | s q | n | u <name> 0|1 | e0|1 | em 0|1 | eh 0|1"));
     return;
   }
   // p — пинг
@@ -569,13 +668,55 @@ void handle_line(char* line) {
     Serial.println(F(" dual USB"));
     return;
   }
-  // e0/e1 — глобально вкл/выкл энкодеры
+  // e0/e1 — физически подключить/отключить энкодеры (прерывания).
+  // Используйте e1 после установки KY-040; при e0 энкодер не опрашивается.
   if (strcasecmp(cmd,"e")==0) {
     char* a = strtok_r(nullptr," \t",&save);
-    encoders_enabled_global = (a && a[0]=='1');
-    for (uint8_t i=0; i<2; ++i) w[i].enc_enabled = encoders_enabled_global;
-    Serial.print(F("# MODULE: encoders "));
-    Serial.println(encoders_enabled_global ? F("ON") : F("OFF"));
+    bool on = (a && a[0]=='1');
+    encoders_attach(on);
+    encoders_enabled_global = on;
+    // При выключении сбрасываем режимы доводки
+    for (uint8_t i=0; i<2; ++i) {
+      w[i].enc_mode = false;
+      w[i].enc_hold = false;
+      w[i].enc_calibrated = false;
+      w[i].enc_feedback_pending = false;
+      w[i].enc_zero_ticks = 0;
+    }
+    Serial.print(F("# MODULE: энкодеры "));
+    Serial.println(on ? F("ON (em=0 по умолчанию)") : F("OFF"));
+    return;
+  }
+  // em 0|1 — режим доводки по энкодеру (работает только при e1).
+  if (strcasecmp(cmd,"em")==0) {
+    char* a = strtok_r(nullptr," \t",&save);
+    if (!a || (a[0]!='0' && a[0]!='1')) { Serial.println(F("# Шаблон: em 0|1")); return; }
+    if (!encoders_enabled_global) { Serial.println(F("# Сначала e1: энкодеры выключены")); return; }
+    bool on = (a[0]=='1');
+    for (uint8_t i=0; i<2; ++i) {
+      w[i].enc_mode = on;
+      w[i].enc_hold = false;
+      w[i].enc_feedback_pending = false;
+      if (!on) halt_steer(w[i]);
+    }
+    Serial.print(F("# Энкодер: доводка "));
+    Serial.println(on ? F("ON (q для калибровки нуля)") : F("OFF (только шаги)"));
+    return;
+  }
+  // eh 0|1 — активное непрерывное удержание по энкодеру
+  if (strcasecmp(cmd,"eh")==0) {
+    char* a = strtok_r(nullptr," \t",&save);
+    if (!a || (a[0]!='0' && a[0]!='1')) { Serial.println(F("# Шаблон: eh 0|1")); return; }
+    if (!encoders_enabled_global) { Serial.println(F("# Сначала e1")); return; }
+    bool on = (a[0]=='1');
+    for (uint8_t i=0; i<2; ++i) {
+      if (on && !w[i].enc_mode) { Serial.println(F("# Сначала em 1")); return; }
+      w[i].enc_hold = on;
+      w[i].enc_hold_target_step = w[i].target_step;
+      w[i].enc_hold_check_ms = millis() + 200;
+    }
+    Serial.print(F("# Энкодер: удержание "));
+    Serial.println(on ? F("ON") : F("OFF"));
     return;
   }
   // b — тормоз (b [COL] [id]). Без COL — тормозит оба колеса на этом порту.
@@ -628,10 +769,32 @@ void handle_line(char* line) {
     }
     return;
   }
-  // k — калибровка всех
+  // k — калибровка всех (оптодатчик)
   if (strcasecmp(cmd,"k")==0 || strcasecmp(cmd,"calib")==0) {
     for (uint8_t i=0; i<2; ++i) { w[i].calibrated = false; start_calibration(w[i]); }
     wnote(w[0], "Калибровка запущена");
+    return;
+  }
+  // q — калибровка энкодера (при em=1) или программный ноль шага (em=0).
+  // Можно и адресно: q FL
+  if (strcasecmp(cmd,"q")==0) {
+    Wheel* tgt = nullptr;
+    char* a1 = strtok_r(nullptr," \t",&save);
+    if (a1) tgt = wheel_for(a1);
+    Wheel* list[2]; uint8_t n = 0;
+    if (tgt) list[n++]=tgt;
+    else { list[n++]=&w[0]; list[n++]=&w[1]; }
+    for (uint8_t i=0;i<n;++i) {
+      Wheel& wh = *list[i];
+      if (wh.calib_running) { wnote(wh, "сначала дождитесь калибровки"); continue; }
+      if (encoders_enabled_global && wh.enc_mode && wh.calibrated) {
+        enc_calibrate_zero(wh);
+        wnote(wh, "ноль энкодера задан");
+      } else {
+        set_zero_here(wh);
+        wnote(wh, "программный ноль");
+      }
+    }
     return;
   }
 
@@ -790,7 +953,7 @@ void setup() {
   digitalWrite(W1_BLDC_BRAKE, BLDC_BRAKE_ACTIVE);
   digitalWrite(W2_BLDC_BRAKE, BLDC_BRAKE_ACTIVE);
   // входы с подтяжкой
-  const int ins[] = { W1_OPTO,W2_OPTO,W1_BLDC_SC,W2_BLDC_SC,W1_ENC_CLK,W1_ENC_DT,W2_ENC_CLK,W2_ENC_DT };
+  const int ins[] = { W1_OPTO,W2_OPTO,W1_BLDC_SC,W2_BLDC_SC };
   for (uint8_t i=0; i<sizeof(ins); ++i) pinMode(ins[i], INPUT_PULLUP);
   // servo
   w[0].servo.attach(W1_BLDC_PWM); w[1].servo.attach(W2_BLDC_PWM);
@@ -804,10 +967,12 @@ void setup() {
 
   attachInterrupt(digitalPinToInterrupt(W1_BLDC_SC), tach0ISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(W2_BLDC_SC), tach1ISR, CHANGE);
-#if USE_ENCODERS
-  attachInterrupt(digitalPinToInterrupt(W1_ENC_CLK), enc0ISR, CHANGE);
-  attachInterrupt(digitalPinToInterrupt(W2_ENC_CLK), enc1ISR, CHANGE);
-#endif
+  // Пины энкодеров настраиваем на вход, но прерывания навешиваем только по e1.
+  pinMode(W1_ENC_CLK, INPUT_PULLUP); pinMode(W1_ENC_DT, INPUT_PULLUP);
+  pinMode(W2_ENC_CLK, INPUT_PULLUP); pinMode(W2_ENC_DT, INPUT_PULLUP);
+  w[0].enc_last_clk = digitalRead(W1_ENC_CLK); w[0].enc_last_dt = digitalRead(W1_ENC_DT);
+  w[1].enc_last_clk = digitalRead(W2_ENC_CLK); w[1].enc_last_dt = digitalRead(W2_ENC_DT);
+  encoders_enabled_global = false;
 
   Serial.begin(SERIAL_BAUD);
   Serial.print(F("--- MODULE "));
@@ -839,6 +1004,9 @@ void loop() {
 
   // калибровка
   for (uint8_t i=0; i<2; ++i) calibrate_tick(w[i]);
+
+  // коррекция по энкодеру
+  for (uint8_t i=0; i<2; ++i) enc_tick(w[i]);
 
   // тахометр
   if (now - last_tach_sample_ms > TACH_SAMPLE_PERIOD_MS) {

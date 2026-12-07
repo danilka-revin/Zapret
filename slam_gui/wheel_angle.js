@@ -12,7 +12,7 @@
     if (motor.firmware >= 26 && motor.pot === true && motor.potMode === true &&
         motor.homed === true && !motor.calibrating && motor.fullZeroFault === false && number(motor.potAngle) &&
         Math.abs(motor.potAngle) <= 180) {
-      return {value: motor.potAngle, source: 'pot', label: 'потенциометр A0'};
+      return {value: motor.potAngle, source: 'pot', label: 'энкодер A0'};
     }
     const value = number(motor.angle) ? motor.angle : null;
     if (value === null) return {value: null, source: 'unknown', label: 'нет угла'};
