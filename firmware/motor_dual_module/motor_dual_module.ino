@@ -769,9 +769,15 @@ void handle_line(char* line) {
     }
     return;
   }
-  // k — калибровка всех (оптодатчик)
+  // k — калибровка всех (оптодатчик). Сбрасывает и ноль энкодера: после
+  // калибровки ноль шаговика переезжает на оптодатчик, старый ноль энкодера
+  // недействителен.
   if (strcasecmp(cmd,"k")==0 || strcasecmp(cmd,"calib")==0) {
-    for (uint8_t i=0; i<2; ++i) { w[i].calibrated = false; start_calibration(w[i]); }
+    for (uint8_t i=0; i<2; ++i) {
+      w[i].calibrated = false;
+      w[i].enc_calibrated = false;
+      start_calibration(w[i]);
+    }
     wnote(w[0], "Калибровка запущена");
     return;
   }
@@ -904,7 +910,7 @@ void exec_local(Wheel& wh, const char* cmd, char* args) {
     if (!args || !*args) return;
     if (strcasecmp(args,"zero")==0) { set_zero_here(wh); wnote(wh, "ноль задан"); return; }
     if (strcasecmp(args,"calib")==0 || strcasecmp(args,"k")==0) {
-      wh.calibrated = false; start_calibration(wh); return;
+      wh.calibrated = false; wh.enc_calibrated = false; start_calibration(wh); return;
     }
     float deg = atof(args);
     steer_deg(wh, deg);
