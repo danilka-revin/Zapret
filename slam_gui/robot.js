@@ -92,7 +92,7 @@
   const pendingCalib = Object.create(null);
   const steerResult = Object.create(null);
   // Сколько даём колесу доехать и остановиться, прежде чем признать команду
-  // неисполненной. Поворот на 90° — 1,2 с плюс доводка по потенциометру
+  // неисполненной. Поворот на 90° — 1,2 с плюс доводка по энкодеру
   // (до трёх проходов по ~0,3 с): четыре секунды покрывают худший случай и
   // при этом не держат экран заблокированным, как прежние 15 с.
   const STEER_SETTLE_MS = 4000;
@@ -332,7 +332,8 @@
       const angle = reading.value;
       const source = $('angle-source-' + id);
       if (source) {
-        source.textContent = reading.source === 'pot' ? 'A0'
+        source.textContent = reading.source === 'enc' ? 'энкодер'
+          : reading.source === 'pot' ? 'энкодер'
           : reading.source === 'steps' ? 'шаги' : 'угол';
         source.title = reading.label;
       }
@@ -2575,12 +2576,12 @@
       // знает и то, что оно стоит, и какую цель ему дали. Раньше ждали
       // попадания ровно в ±1° от заданного угла, а иначе держали колесо (а с
       // ним и все пресеты) 15 секунд: колесо, вставшее в паре градусов от цели
-      // после доводки по потенциометру, «зависало» молча, и оператор не
+      // после доводки по энкодеру, «зависало» молча, и оператор не
       // понимал, что произошло и почему руль не слушается.
       if (pending && !busy) {
         const want = pending.angle;
         // Доехало — угол совпал. Не доехало, но команда дошла до платы — колесо
-        // встало там, где смогло (упор, остаток после доводки по потенциометру).
+        // встало там, где смогло (упор, остаток после доводки по энкодеру).
         // И то и другое значит: ждать больше нечего, колесо можно разблокировать.
         const arrived = current != null && Math.abs(current - want) <= 1;
         const delivered = target != null && Math.abs(target - want) <= 1;
@@ -2727,7 +2728,7 @@
           : anyPending ? 'Команда отправлена — ожидаем телеметрию плат.'
           : anyBusy || tractionActive || steerPresetBusy ? 'Дождитесь остановки движения и завершения команд.'
           : onlineCount < STEER_IDS.length ? 'На связи ' + onlineCount + '/4; остальные колёса не откалибруются.'
-          : 'На связи все 4 колеса. Перед запуском проверьте свободный ход.';
+          : 'На связи все колёса. Перед запуском проверьте свободный ход.';
         if (status.textContent !== statusText) status.textContent = statusText;
       }
     }
@@ -2766,8 +2767,8 @@
     command_expired: 'Команда устарела в сети. Повторите после восстановления связи.',
     navigation_stopping: 'Маршрут останавливается. Повторите после остановки.',
     serial_unavailable: 'Нет связи с USB-мастером.',
-    module_offline: 'Нет свежей телеметрии всех четырёх модулей.',
-    drive_firmware_required: 'Обновите прошивку всех четырёх плат для тяги и watchdog.',
+    module_offline: 'Нет свежей телеметрии всех колёс.',
+    drive_firmware_required: 'Обновите прошивку всех модулей для тяги и watchdog.',
     servo_firmware_required: 'Прошейте плату актуальным motor_wheel.ino (v15).',
     full_zero_active: 'Настройка или восстановление полного нуля: тяга заблокирована.',
     full_zero_eeprom_fault: 'Ошибка памяти полного нуля: откройте мастер и выполните восстановление.',
@@ -2801,13 +2802,13 @@
     invalid_value: 'Проверьте числа: цель и процент в допустимых пределах.',
     maneuver_busy: 'Другой манёвр уже идёт — сначала СТОП.',
     module_busy: 'Сначала остановите тягу и дождитесь, пока колёса встанут.',
-    module_offline: 'Нужна свежая телеметрия всех четырёх колёс.',
+    module_offline: 'Нужна свежая телеметрия всех колёс.',
     serial_unavailable: 'Нет связи с USB-платами.',
     not_homed: 'У колеса нет нуля — сначала калибровка по датчику.',
     steering_timeout: 'Колёса не успели встать в углы манёвра.',
-    sc_firmware_required: 'Обновите все четыре платы до v17 для одометрии.',
-    brake_firmware_required: 'Обновите все четыре платы до v17: нужно подтверждение тормоза.',
-    brake_unconfirmed: 'Тормоз не подтверждён всеми платами; движение не начато.',
+    sc_firmware_required: 'Обновите все модули до v17 для одометрии.',
+    brake_firmware_required: 'Обновите все модули до v17: нужно подтверждение тормоза.',
+    brake_unconfirmed: 'Тормоз не подтверждён всеми модулями; движение не начато.',
     sc_invalid: 'Нет корректных счётчиков SC; проверьте платы и провода.',
     sc_changed: 'Счётчик SC изменился или плата перезагрузилась.',
     sc_stalled: 'Один из датчиков SC молчит — тяга снята.',
@@ -3116,7 +3117,7 @@
     else if (d.estop) status.textContent = DRIVE_REASON_TEXT.estop;
     else if (d.neutral && d.neutral.locked) status.textContent = 'Сначала верните и подтвердите тормоз.';
     else if (!steeringAuthorized) status.textContent = 'Управление временно недоступно.';
-    else if (!servo.canDrive) status.textContent = DRIVE_REASON_TEXT[servo.reason] || 'Нет связи с платами.';
+    else if (!servo.canDrive) status.textContent = DRIVE_REASON_TEXT[servo.reason] || 'Нет связи с модулями.';
     else if (run) status.textContent = (run.direction === 'forward' ? 'Вперёд' : 'Назад') + ' · движение включено, нажмите СТОП для остановки.';
     else if (servoRuns.size) status.textContent = 'Отдельные колёса · движение включено, нажмите СТОП для остановки.';
     else status.textContent = 'Задайте скорость и нажмите «Вперёд» или «Назад».';
@@ -3535,7 +3536,7 @@
       const currentAngle = motor && motor.angle != null && Number.isFinite(+motor.angle) ? +motor.angle : null;
       if (motor && currentAngle !== null && !motor.moving && Math.abs(currentAngle - angle) <= 1) {
         card.dataset.steerDirty = 'false';
-        steerResult[id] = { text: 'по шагам уже ' + angle + '° · показание A0 может отличаться', error: false, until: Date.now() + 4000 };
+        steerResult[id] = { text: 'по шагам уже ' + angle + '° · показание энкодера может отличаться', error: false, until: Date.now() + 4000 };
         renderSteeringControls(lastData || {});
         return;
       }

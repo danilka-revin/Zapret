@@ -30,15 +30,25 @@ from .camera_settings import ROLE_TO_LAYOUT
 from .config import PROJECT_ROOT
 from .sensor_layout import CAMERA_ENV_KEYS as LAYOUT_CAMERA_ENV_KEYS
 
+# Физически колёс 4, но теперь они сидят по два на одной плате:
+# слот 0 = Передний модуль (отвечает за FL + FR), слот 1 = Задний модуль (RL + RR).
 WHEELS = ("FL", "FR", "RL", "RR")
 WHEEL_TITLES = {"FL": "Переднее левое", "FR": "Переднее правое",
                 "RL": "Заднее левое", "RR": "Заднее правое"}
+MODULE_SLOTS = ("FRONT", "REAR")
+MODULE_SLOT_TITLES = {"FRONT": "Передний модуль (FL + FR)",
+                      "REAR": "Задний модуль (RL + RR)"}
+WHEELS_PER_MODULE = {"FRONT": ("FL", "FR"), "REAR": ("RL", "RR")}
 
-#: Один ключ на четыре порта: роли колёс определяет прошивка, а не порядок.
+#: Один ключ на ДВА порта модулей (передний + задний). Порядок не важен —
+#: каждая плата сама сообщает, какая она (передняя/задняя) в телеметрии.
 WHEEL_ENV_KEY = "RC_WHEEL_PORTS"
 #: Порт модуля датчиков задаётся вручную на странице /devices.
 SENSOR_ENV_KEY = "RC_SENSOR_PORT"
-WHEEL_SLOTS = 4
+#: Режим энкодеров: по умолчанию ВЫКЛЮЧЕН (пока они не установлены).
+#: Записывается в .env как 0/1, отправляется на платы при подключении.
+ENCODERS_ENV_KEY = "RC_WHEEL_ENCODERS_ENABLED"
+WHEEL_SLOTS = 2
 
 #: Роль страницы → ключ настроек камер (camera_settings).
 CAMERA_SETTING: dict[str, str] = {
@@ -624,14 +634,19 @@ def payload(registry=None, wheel_status: dict | None = None,
             "note": ROLE_ENV_HINTS.get(role, "Отдельный порт этой камеры."),
         }
     ports_options = options(registry)
+    encoders_enabled = os.environ.get(ENCODERS_ENV_KEY, "0").strip() in ("1", "true", "yes", "on")
     return {
         "ok": True,
         "manual": True,
         "envFile": str(Path(env_path) if env_path is not None else env_file_path()),
         "wheels": {
             "envKey": WHEEL_ENV_KEY,
+            "encodersEnvKey": ENCODERS_ENV_KEY,
+            "encodersEnabled": encoders_enabled,
             "slots": wheel_ports(),
-            "titles": [WHEEL_TITLES[w] for w in WHEELS],
+            "titles": [MODULE_SLOT_TITLES[m] for m in MODULE_SLOTS],
+            "slotModules": {MODULE_SLOTS[i]: list(WHEELS_PER_MODULE[m])
+                            for i, m in enumerate(MODULE_SLOTS)},
             "resolved": {wheel: modules.get(wheel) or "" for wheel in WHEELS},
             "ready": bool(status.get("ready")),
             "candidates": status.get("candidates") or [],

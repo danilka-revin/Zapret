@@ -97,17 +97,17 @@ DRIVE_ABS_MAX_PERCENT = 100
 #: Прямое управление с бортового экрана (команда v, Servo.write без пересчёта).
 DRIVE_DIRECT_MAX_VALUE = 150
 DRIVE_DIRECT_FIRMWARE = 15
-#: Активное удержание угла по потенциометру: команда ``ph 0|1`` и бит состояния
+#: Активное удержание угла по энкодеру: команда ``ph 0|1`` и бит состояния
 #: 0x8000 / поле ``ph=`` появились в fw24. Старые платы удержания не знают —
 #: экран обязан показать «нужна прошивка», а не выдать выключенное за «выкл.».
-POT_HOLD_FIRMWARE = 24
+ENC_HOLD_FIRMWARE = 24
 # fw26 adds a separate calibrated A0 angle in centidegrees. The original
 # `deg` remains the step counter used by motion/safety logic.
-POT_ANGLE_FIRMWARE = 26
-POT_ANGLE_UNAVAILABLE_C = 32767
-POT_HOLD_MAX_DEG = 15.0
+ENC_ANGLE_FIRMWARE = 26
+ENC_ANGLE_UNAVAILABLE_C = 32767
+ENC_HOLD_MAX_DEG = 15.0
 #: Бит состояния @TLM/@F «удержание включено» (firmware/motor_wheel).
-STATUS_POT_HOLD = 0x8000
+STATUS_ENC_HOLD = 0x8000
 #: Разброс углов, при котором экран называет колёса ровными. Тягу он больше не
 #: блокирует: ездить можно на любом угле (0° — прямо, 45° — краб, 90° — боком),
 #: число осталось только для подсказки «колёса стоят ровно / под углом».
@@ -137,7 +137,7 @@ TACH_HZ_MAX = 20000
 # стек: столько же в прошивке (STEER_LIMIT_DEG в firmware/motor_wheel),
 # в robot_control/slam.py (STEERING_ANGLE_LIMIT_DEG) и в экранах
 # (slam_gui/steer_presets.js → LIMIT_DEG). Механика позволяет больше — упор
-# потенциометра ±130°, программный предел хода STEER_TRAVEL_LIMIT_DEG = 125°,
+# энкодера ±130°, программный предел хода STEER_TRAVEL_LIMIT_DEG = 125°,
 # поэтому 100° безопасно: чистый боковой ход — это 90°, а дальше идёт запас
 # на диагонали. Рассинхрон этих чисел и давал «кривое» руление: экран
 # отправлял угол, который сервер или плата резали.
@@ -333,12 +333,12 @@ def _valid_telemetry_crc(payload, checksum):
 
 
 def _sensor_angle(raw_centidegrees, firmware, ready, calibrating):
-    """A diagnostic measurement from this same checked frame, never a motion estimate.
+    """Угол с датчика обратной связи (энкодер) из того же проверенного кадра.
 
-    Missing/invalid/railed samples must not be promoted to a measured angle;
-    they also must not discard an otherwise valid drive/watchdog snapshot.
+    Пропущенные/битые значения не превращаются в «измеренный угол» и не должны
+    ронять валидный кадр телеметрии.
     """
-    if (firmware is None or firmware < POT_ANGLE_FIRMWARE or not ready or calibrating
+    if (firmware is None or firmware < ENC_ANGLE_FIRMWARE or not ready or calibrating
             or not isinstance(raw_centidegrees, int)
             or not -18000 <= raw_centidegrees <= 18000):
         return None
@@ -346,7 +346,7 @@ def _sensor_angle(raw_centidegrees, firmware, ready, calibrating):
 
 
 def parse_fast_wheel_line(line, module=None):
-    """Checked complete snapshot; fw22 carries the wheel role inside its CRC."""
+    """Проверенный полный кадр; fw22+ несёт роль колеса внутри CRC."""
     if len(line) > 160 or not line.startswith("@F "):
         return None
     payload, sep, checksum = line.rpartition(" ")
@@ -359,24 +359,24 @@ def parse_fast_wheel_line(line, module=None):
     try:
         values = list(map(int, parts[1:]))
         firmware = values[0]
-        # Never graft a sensor reading from a previous frame onto a newer
-        # safety snapshot. fw26 has exactly one extra field in the same CRC.
-        if (firmware >= POT_ANGLE_FIRMWARE) != (len(parts) == 21):
+        # fw26 (и новее fw30) несут доп. поле с углом датчика в сотых градуса.
+        if (firmware >= ENC_ANGLE_FIRMWARE) != (len(parts) == 21):
             return None
-        pot_c = values.pop() if len(parts) == 21 else None
+        enc_c = values.pop() if len(parts) == 21 else None
         if len(parts) >= 20:
-            # FL/FR/RL/RR are wire identities, not paths or order of detection.
             role = {1: "FL", 2: "FR", 3: "RL", 4: "RR"}.get(values.pop(1))
             if firmware < 22 or role is None or (module is not None and module != role):
                 return None
             module = role
         elif firmware != 21 or module not in MODULE_TITLES:
-            # Old compact records have no role and can never identify a port.
             return None
         (firmware, deg, tgt, status, drive, drive_max, servo, rpm10, hz, ppr,
          edges, recent, brake, neutral, neutral_lock, live_id, live_seq, uptime) = values
     except (ValueError, IndexError):
         return None
+    # 0x2000 = enc-mode поддерживается (аналог старого STATUS_POT_MODE_SUPPORTED).
+    # В fw30 семантика битов сохранена: 0x80 enc откалиброван, 0x1000 enc активен,
+    # 0x8000 enc_hold активен.
     if not (21 <= firmware <= 255 and -(2**31) <= deg < 2**31 and -(2**31) <= tgt < 2**31
             and 0 <= status <= 0xFFFF and status & 0x40 and status & 0x2000
             and 1 <= drive_max <= 100 and -drive_max <= drive <= drive_max
@@ -387,6 +387,9 @@ def parse_fast_wheel_line(line, module=None):
             and 0 <= live_seq < 0x7FFFFFFF and 0 <= uptime <= 0xFFFFFFFF):
         return None
     zeroed = bool(status & 0x02)
+    enc_ready = bool(status & 0x80)
+    enc_on = bool(status & 0x1000)
+    enc_h = bool(status & STATUS_ENC_HOLD) if firmware >= ENC_HOLD_FIRMWARE else None
     home = "opto" if zeroed and status & 0x20 else ("manual" if zeroed else "none")
     return {
         "mod": module, "deg": deg / 100.0, "tgt": tgt / 100.0,
@@ -395,11 +398,18 @@ def parse_fast_wheel_line(line, module=None):
         "cycle": bool(status & 0x10), "calib": bool(status & 0x04), "opto": bool(status & 0x08),
         "calibError": (status >> 8) & 0x0F, "firmware": firmware,
         "fullZeroFault": bool(status & 0x4000) if firmware >= 23 else None,
-        "pot": bool(status & 0x80), "potMode": bool(status & 0x1000),
-        "potAngle": _sensor_angle(pot_c, firmware, bool(status & 0x80) and zeroed
-                                  and bool(status & 0x1000) and not bool(status & 0x4000),
+        # Новые имена полей (энкодер вместо потенциометра (совместимость)):
+        "enc": enc_ready, "encMode": enc_on,
+        "encAngle": _sensor_angle(enc_c, firmware, enc_ready and enc_on
+                                  and not bool(status & 0x4000),
                                   bool(status & 0x04)),
-        "potHold": bool(status & STATUS_POT_HOLD) if firmware >= POT_HOLD_FIRMWARE else None,
+        "encHold": enc_h,
+        # Синонимы для UI, ещё не переведённого на enc*:
+        "pot": enc_ready, "potMode": enc_on,
+        "potAngle": _sensor_angle(enc_c, firmware, enc_ready and enc_on
+                                  and not bool(status & 0x4000),
+                                  bool(status & 0x04)),
+        "potHold": enc_h,
         "tach": False,
         "driveMaxPercent": drive_max, "driveDutyPermille": servo * 1000 // 180,
         "driveServoValue": servo, "tachPpr": None, "tachHz": None,
@@ -496,12 +506,17 @@ def parse_master_line(line, module=None):
             except (KeyError, ValueError, OverflowError):
                 return None
 
-        pot_c = display_field("pa", int, lambda value: -18000 <= value <= 18000)
+        # fw30 (двойной модуль, энкодер вместо потенциометра (совместимость)) шлёт enc/em/eh/en;
+        # старые fw22-29 шлют pot/pm/ph/pa. Нормализуем в единые переменные.
+        is_enc_fw = (firmware is not None and firmware >= 30)
+        sens_ready_key = "enc" if is_enc_fw else "pot"
+        sens_mode_key = "em" if is_enc_fw else "pm"
+        sens_hold_key = "eh" if is_enc_fw else "ph"
+        sens_angle_key = "en" if is_enc_fw else "pa"
+        sens_angle_c = display_field(sens_angle_key, int, lambda value: -18000 <= value <= 18000)
         sc_rpm = display_field("sc_rpm", float, lambda value: math.isfinite(value) and value >= 0)
         sc_hz = display_field("sc_hz", int, lambda value: 0 <= value <= TACH_HZ_MAX)
         sc_ppr = display_field("sc_ppr", int, lambda value: 1 <= value <= TACH_PPR_MAX)
-        # Счётчик и время работают по модулю 2^32. Поле от старой прошивки
-        # не принимаем, даже если кто-то добавил его к строке вручную.
         sc_count = (display_field("sc_count", int, lambda value: 0 <= value <= 0xFFFFFFFF)
                     if firmware is not None and firmware >= 17 else None)
         sc_recent = (display_field("sc_recent", int, lambda value: value in (0, 1))
@@ -519,17 +534,18 @@ def parse_master_line(line, module=None):
         live_seq = (display_field("live_seq", int, lambda value: 0 <= value < 0x7FFFFFFF)
                     if firmware is not None and firmware >= 20 else None)
         if firmware is not None and firmware >= 22:
+            bool_keys = {"moving", "cal", "cycle", "calib", "opto", "tach",
+                         sens_ready_key, sens_mode_key}
             required = {"mod", "deg", "tgt", "moving", "cal", "cycle", "calib", "opto", "home",
-                        "err", "drive", "fw", "pot", "pm", "tach", "dmax", "sv", "duty", "sc_rpm",
+                        "err", "drive", "fw", sens_ready_key, sens_mode_key, "tach", "dmax", "sv", "duty", "sc_rpm",
                         "sc_hz", "sc_ppr", "sc_count", "sc_recent", "brake_id", "neutral_id",
                         "neutral_lock", "live_id", "live_seq", "t", "crc"}
-            # fw24 обязана присылать ph=: поле и бит удержания — часть одного
-            # кадра, и «нет поля» значит «плата не та», а не «выключено».
-            if firmware >= POT_HOLD_FIRMWARE:
-                required.add("ph")
+            if firmware >= ENC_HOLD_FIRMWARE:
+                required.add(sens_hold_key)
+                bool_keys.add(sens_hold_key)
             if (not required.issubset(fields) or any(fields[k] not in {"0", "1"}
-                    for k in ("moving", "cal", "cycle", "calib", "opto", "pot", "tach"))
-                    or fields["pm"] not in {"0", "1"} or drive_percent is None
+                    for k in bool_keys)
+                    or drive_percent is None
                     or calib_error is None or drive_max is None or drive_servo is None
                     or sc_rpm is None or sc_ppr is None or sc_count is None or sc_recent is None
                     or uptime_ms is None or brake_id is None or neutral_id is None or neutral_lock is None
@@ -537,13 +553,11 @@ def parse_master_line(line, module=None):
                 return None
         if firmware is not None and firmware >= 23 and fields.get("zfault") not in {"0", "1"}:
             return None
-        if firmware is not None and firmware >= POT_HOLD_FIRMWARE and fields.get("ph") not in {"0", "1"}:
+        if firmware is not None and firmware >= ENC_HOLD_FIRMWARE and fields.get(sens_hold_key) not in {"0", "1", None}:
             return None
         for key, value in (("tach", tach),):
             if key in fields and value is None:
                 return None
-        # Обороты и тягу проверяем по тому же пределу, что разрешила плата:
-        # без dmax= в кадре действует предел прошивки (MAX_DRIVE_PERCENT).
         drive_ceiling = drive_max if drive_max is not None else MAX_DRIVE_PERCENT
         if (module not in MODULE_TITLES or not math.isfinite(angle) or
                 not math.isfinite(target) or (rpm is not None and (not math.isfinite(rpm) or rpm < 0)) or
@@ -559,15 +573,20 @@ def parse_master_line(line, module=None):
             return None
         zeroed = fields.get("cal") == "1"
         if home is None:
-            # Прошивка без поля home= знала только ручной программный ноль.
             home = "manual" if zeroed else "none"
+        sens_ready = fields.get(sens_ready_key) == "1"
+        sens_mode_on = fields.get(sens_mode_key) == "1" if fields.get(sens_mode_key) in {"0", "1"} else False
+        sens_hold_on = (fields.get(sens_hold_key) == "1") if (firmware is not None and
+                       firmware >= ENC_HOLD_FIRMWARE and fields.get(sens_hold_key) in {"0", "1"}) else None
+        full_zero_ok = fields.get("zfault") == "0"
+        enc_angle_val = _sensor_angle(sens_angle_c, firmware,
+                                      sens_ready and zeroed and sens_mode_on and full_zero_ok,
+                                      fields.get("calib") == "1")
         return {
             "mod": module,
             "deg": angle,
             "tgt": target,
             "moving": fields.get("moving") == "1",
-            # cal — у модуля есть ноль: по оптодатчику D18 (k / «Калибровка»)
-            # или вручную («Задать 0°»). После перезапуска платы ноля нет.
             "cal": zeroed,
             "home": home if zeroed else "none",
             "manualZero": zeroed and home == "manual",
@@ -579,29 +598,22 @@ def parse_master_line(line, module=None):
             "calibError": calib_error,
             "firmware": firmware,
             "fullZeroFault": (fields["zfault"] == "1") if firmware is not None and firmware >= 23 else None,
-            # pot=1 — потенциометр A0 откалиброван (q), доводка положения включена.
-            # Поле появилось в прошивке v2 после руля; старые кадры его не содержат.
-            "pot": fields.get("pot") == "1",
-            "potMode": fields.get("pm") == "1" if fields.get("pm") in {"0", "1"} else None,
-            "potAngle": _sensor_angle(pot_c, firmware, fields.get("pot") == "1" and zeroed
-                                      and fields.get("pm") == "1" and fields.get("zfault") == "0",
-                                      fields.get("calib") == "1"),
-            # potHold — активное удержание угла (ph). None у прошивок до fw24:
-            # переключатель на экране остаётся заблокированным, а не «выключенным».
-            "potHold": (fields.get("ph") == "1") if (firmware is not None and
-                        firmware >= POT_HOLD_FIRMWARE and fields.get("ph") in {"0", "1"}) else None,
-            # Тяга (ZS-Z11H): None у старой прошивки без этих полей.
+            # Новые имена (энкодер)
+            "enc": sens_ready,
+            "encMode": sens_mode_on if fields.get(sens_mode_key) in {"0", "1"} else None,
+            "encAngle": enc_angle_val,
+            "encHold": sens_hold_on,
+            # Синонимы (чтобы не сломать UI до его перевода)
+            "pot": sens_ready,
+            "potMode": sens_mode_on if fields.get(sens_mode_key) in {"0", "1"} else None,
+            "potAngle": enc_angle_val,
+            "potHold": sens_hold_on,
             "tach": tach,
             "driveMaxPercent": drive_max,
             "driveDutyPermille": drive_duty,
             "driveServoValue": drive_servo,
             "tachPpr": tach_ppr,
-            # Сколько переходов «SC» приходит в секунду. При вращении ровно один
-            # оборот в секунду это и есть число импульсов на оборот: по нему
-            # видно, тот ли провод на D19 и почему обороты не считаются.
             "tachHz": tach_hz,
-            # Направления SC не содержит. v17 явно предоставляет счётчик
-            # принятых переходов для колёсной одометрии манёвров.
             "scRpm": sc_rpm,
             "scHz": sc_hz,
             "scPpr": sc_ppr,
@@ -653,7 +665,13 @@ class _WakeQueue(queue.Queue):
 
 
 class _WheelLink:
-    """Открытый USB-порт колеса: очередь команд и привязанное имя модуля."""
+    """Открытый USB-порт колеса: очередь команд и набор опознанных на нём модулей.
+
+    С новой двухканальной прошивкой fw30 один порт может обслуживать два колеса
+    (например FL+FR на переднем модуле), поэтому self.module оставлен для
+    обратной совместимости (первое опознанное колесо), а основной набор —
+    self.modules.
+    """
 
     def __init__(self, path):
         self.path = path
@@ -661,7 +679,9 @@ class _WheelLink:
         self.fingerprint = None
         self.rx = bytearray()
         self.rx_discard = False
-        self.module = None               # опознанное колесо (FL/FR/RL/RR)
+        self.module = None               # первое опознанное колесо (совместимость)
+        self.modules = set()             # все колёса на этом порту
+        self.dual_firmware = False       # признак двухканальной прошивки fw30+
         self.legacy_wheel = False        # wheel protocol without a checked role
         self.commands = queue.Queue(maxsize=16)
         # One dedicated writer waits on this queue while the reader blocks on
@@ -679,7 +699,7 @@ _UNCLAIMED = object()
 
 
 class MasterSource:
-    """Four USB wheels; automatic mode accepts only a checked fw22 identity.
+    """Четыре колеса на USB-модулях (2 двухканальных платы); автоматический режим принимает только fw22+ с проверенной ролью.
 
     Discovery is passive: no commands are sent to an unidentified device.
     Duplicate or changed identities latch a fault and stop all known wheels.
@@ -770,7 +790,7 @@ class MasterSource:
         # Останов и раздача очереди не должны обгонять друг друга.
         self._commands_lock = threading.RLock()
         # Неизвестное состояние тормоза запрещает отправку всех команд движения до
-        # подтверждённого возврата тормоза на четырёх платах.
+        # подтверждённого возврата тормоза на всех модулях.
         self._neutral_inhibit = False
         # A durable pending marker prevents driving after an interrupted
         # multi-board EEPROM commit, even across an onboard-server restart.
@@ -779,7 +799,7 @@ class MasterSource:
         self._full_zero_inhibit = self._full_zero_pending_path.exists()
         self._full_zero_pending = self._full_zero_inhibit
         # Once observed, a memory fault survives cancellation/replacement in
-        # this process until all four boards have confirmed a new full zero.
+        # this process until все модули подтвердили a new full zero.
         self._full_zero_fault_latched = False
         # Fault detection and operator actions can mark the journal on
         # different threads; serialize those writes with final removal.
@@ -836,6 +856,21 @@ class MasterSource:
         #: который читает программа. Сама программа не прошивает ничего.
         self._hold_ports = False
         threading.Thread(target=self._reader, daemon=True).start()
+
+    def _modules_to_links(self):
+        """Словарь имя колеса → ссылка на его порт (учитывает двойные модули fw30+)."""
+        out = {}
+        links = getattr(self, "links", None) or {}
+        for link in links.values():
+            mods = link.modules if link.modules else ({link.module} if link.module else set())
+            for m in mods:
+                out[m] = link
+        return out
+
+    def _all_modules_found(self):
+        """Все четыре колеса опознаны (неважно, на 2 или 4 портах)."""
+        frames = getattr(self, "frames", None) or {}
+        return all(m in frames for m in MODULE_TITLES)
 
     @property
     def ports_held(self):
@@ -952,17 +987,18 @@ class MasterSource:
     def _command_module(command):
         """Какому колесу адресована команда: «w FL 12.5» или «t FL 8» → ``FL``.
 
-        Прошивка колеса и так игнорирует чужое имя, но сервер предпочитает
-        не слать лишние байты: адресная команда уходит на свой порт. Имя
-        снимается перед отправкой (см. :meth:`_fanout_commands`), потому что
-        прошивка ждёт «w 12.5» и «t 8».
+        Адресные команды (w/t/u/j/zq) несут имя колеса вторым токеном.
+        Широковещательные (b/z/n/s q/k/p/?/e0/e1) уходят всем портам.
+        На двойной прошивке fw30+ имя остаётся в кадре при отправке
+        (прошивка разбирает его сама); на старых одноканальных прошивках
+        имя снимается в :meth:`_command_for_link`.
         """
         try:
             text = bytes(command).decode("ascii", "ignore").strip()
         except Exception:                     # noqa: BLE001 — битые байты не команда
             return None
         parts = text.split()
-        if len(parts) >= 2 and parts[0].lower() in ("w", "t", "v", "b", "m"):
+        if len(parts) >= 2 and parts[0].lower() in ("w", "t", "u", "j", "zq", "v", "b", "m"):
             token = parts[1].upper()
             if token in MODULE_TITLES:
                 return token
@@ -1048,16 +1084,17 @@ class MasterSource:
                 return {"ok": False, "reason": "full_zero_eeprom_fault"}
             now = time.time()
             with self.lock:
-                links = [link for link in self.links.values() if link.module == module]
+                link = self._modules_to_links().get(module)
                 entry = self.frames.get(module)
-                if len(links) != 1 or not entry or now - entry[1] >= self.DRIVE_STALE_S:
+                if link is None or not entry or now - entry[1] >= self.DRIVE_STALE_S:
                     return {"ok": False, "reason": "module_offline"}
                 if ((entry[0].get("firmware") or 0) < 23 or
                         type(entry[0].get("fullZeroFault")) is not bool):
                     return {"ok": False, "reason": "firmware_update_required"}
-                link = links[0]
-                command = (("w %.1f\n" % angle) if angle is not None else "")
-                command += "zq %d\n" % request_id
+                # Отсылаем адресную команду: w <col> угол / zq <id> → колесо
+                # на двойном порту разбирает само, чужое игнорирует.
+                wcmd = ("w %s %.1f\n" % (module, angle)) if angle is not None else ""
+                command = wcmd + ("zq %s %d\n" % (module, request_id))
                 try:
                     # Set the ID while the state lock is held, before the
                     # writer can cause an ACK to be parsed by the reader.
@@ -1079,9 +1116,9 @@ class MasterSource:
                 return {"ok": False, "reason": "neutral_locked"}
             now = time.time()
             with self.lock:
-                links = {link.module: link for link in self.links.values() if link.module}
+                links = self._modules_to_links()
                 frames = dict(self.frames)
-            if set(links) != set(MODULE_TITLES) or len(self.links) < len(MODULE_TITLES):
+            if not self._all_modules_found():
                 return {"ok": False, "reason": "module_offline"}
             if any(m not in frames or now - frames[m][1] >= self.DRIVE_STALE_S or
                    (frames[m][0].get("firmware") or 0) < 23 for m in MODULE_TITLES):
@@ -1130,9 +1167,9 @@ class MasterSource:
                 return {"ok": False, "reason": "neutral_locked"}
             now = time.time()
             with self.lock:
-                links = {link.module: link for link in self.links.values() if link.module}
+                links = self._modules_to_links()
                 frames = dict(self.frames)
-            if set(links) != set(MODULE_TITLES):
+            if not self._all_modules_found():
                 return {"ok": False, "reason": "module_offline"}
             for module in MODULE_TITLES:
                 entry = frames.get(module)
@@ -1285,37 +1322,12 @@ class MasterSource:
             affected = self._module_drive_active(module)
         return legacy or affected
 
-    def set_pot_mode(self, action, now=None):
-        """Режим потенциометра всех четырёх плат: pm 0/1 или калибровка q."""
-        if not self.serial_ready.is_set():
-            return {"ok": False, "reason": "serial_unavailable"}
-        now = time.time() if now is None else now
-        with self.lock:
-            frames = dict(self.frames)
-            drive_active = self._module_drive_active()
-        if any(mid not in frames or now - frames[mid][1] >= self.STALE_S for mid in MODULE_TITLES):
-            return {"ok": False, "reason": "module_offline"}
-        values = [frames[mid][0] for mid in MODULE_TITLES]
-        if any(f.get("potMode") is None for f in values):
-            return {"ok": False, "reason": "firmware_update_required"}
-        if drive_active or any(f.get("moving") or f.get("calib") or f.get("cycle") or f.get("drivePercent") for f in values):
-            return {"ok": False, "reason": "module_busy"}
-        if action == "calibrate" and any(not f.get("potMode") or not f.get("cal") for f in values):
-            return {"ok": False, "reason": "zero_required"}
-        command = {"on": b"pm 1\n", "off": b"pm 0\n", "calibrate": b"q\n"}.get(action)
-        if command is None:
-            return {"ok": False, "reason": "invalid_action"}
-        result = self._queue_motion(command)
-        return {"ok": True, "queued": True} if result["ok"] else result
+    def set_enc_mode(self, action, now=None):
+        """Режим энкодера всех модулей: em 0/1 или калибровка нуля q.
 
-    def set_pot_hold(self, action, now=None):
-        """Активное удержание угла по потенциометру всех четырёх плат: ``ph 0/1``.
-
-        Отличие от ``set_pot_mode``: режим и калибровка ``q`` не сбрасываются,
-        поэтому переключателем можно пользоваться сколько угодно раз. Включение
-        требует прошивку fw24 (иначе плата молча проигнорирует неизвестную
-        команду), режим с потенциометром и выполненную калибровку: без датчика
-        удержание невозможно, и экран не должен выдавать его за включённое.
+        em 1 — доводка положения по энкодеру KY-040 (команды em/em на fw30).
+        em 0 — руление только по шагам.
+        q — при прямом колесе и em=1 принять текущее положение энкодера за ноль.
         """
         if not self.serial_ready.is_set():
             return {"ok": False, "reason": "serial_unavailable"}
@@ -1326,9 +1338,36 @@ class MasterSource:
         if any(mid not in frames or now - frames[mid][1] >= self.STALE_S for mid in MODULE_TITLES):
             return {"ok": False, "reason": "module_offline"}
         values = [frames[mid][0] for mid in MODULE_TITLES]
-        # Прошивка до fw24 не знает ph: для 'off' это тоже отказ, иначе экран
-        # показал бы «выключено», не получив подтверждения от платы.
-        if any((f.get("firmware") or 0) < POT_HOLD_FIRMWARE for f in values):
+        if any(f.get("encMode") is None for f in values):
+            return {"ok": False, "reason": "firmware_update_required"}
+        if drive_active or any(f.get("moving") or f.get("calib") or f.get("cycle") or f.get("drivePercent") for f in values):
+            return {"ok": False, "reason": "module_busy"}
+        if action == "calibrate" and any(not f.get("encMode") or not f.get("cal") for f in values):
+            return {"ok": False, "reason": "zero_required"}
+        command = {"on": b"em 1\n", "off": b"em 0\n", "calibrate": b"q\n"}.get(action)
+        if command is None:
+            return {"ok": False, "reason": "invalid_action"}
+        result = self._queue_motion(command)
+        return {"ok": True, "queued": True} if result["ok"] else result
+
+    # Совместимость со старым UI (до переименования pot→enc)
+    set_pot_mode = set_enc_mode
+
+    def set_enc_hold(self, action, now=None):
+        """Активное непрерывное удержание угла по энкодеру: ``eh 0/1`` (fw30).
+
+        Требует em=1 и откалиброванного энкодера (q при прямом колесе).
+        """
+        if not self.serial_ready.is_set():
+            return {"ok": False, "reason": "serial_unavailable"}
+        now = time.time() if now is None else now
+        with self.lock:
+            frames = dict(self.frames)
+            drive_active = self._module_drive_active()
+        if any(mid not in frames or now - frames[mid][1] >= self.STALE_S for mid in MODULE_TITLES):
+            return {"ok": False, "reason": "module_offline"}
+        values = [frames[mid][0] for mid in MODULE_TITLES]
+        if any((f.get("firmware") or 0) < ENC_HOLD_FIRMWARE for f in values):
             return {"ok": False, "reason": "firmware_update_required"}
         if action not in {"on", "off"}:
             return {"ok": False, "reason": "invalid_action"}
@@ -1339,35 +1378,31 @@ class MasterSource:
             if drive_active or any(f.get("moving") or f.get("calib") or f.get("cycle")
                                    or (f.get("drivePercent") or 0) != 0 for f in values):
                 return {"ok": False, "reason": "module_busy"}
-            if any(f.get("potMode") is False for f in values):
-                return {"ok": False, "reason": "pot_mode_off"}
-            # pot=1 — датчик откалиброван командой q и ноль руля задан.
-            if any(not f.get("pot") or not f.get("cal") for f in values):
-                return {"ok": False, "reason": "pot_not_calibrated",
+            if any(f.get("encMode") is False for f in values):
+                return {"ok": False, "reason": "enc_mode_off"}
+            if any(not f.get("enc") or not f.get("cal") for f in values):
+                return {"ok": False, "reason": "enc_not_calibrated",
                         "modules": [mid for mid in MODULE_TITLES
-                                    if not frames[mid][0].get("pot") or not frames[mid][0].get("cal")]}
+                                    if not frames[mid][0].get("enc") or not frames[mid][0].get("cal")]}
             live = [mid for mid in MODULE_TITLES if frames[mid][0].get("liveId")]
             if live:
                 return {"ok": False, "reason": "keyboard_active", "modules": live}
-            # fw26 provides a same-frame calibrated sensor reading. An invalid
-            # sample or a >15° deviation would be rejected by the board anyway;
-            # stop before broadcasting so the other boards cannot enable alone.
             missing = [mid for mid in MODULE_TITLES
-                       if (frames[mid][0].get("firmware") or 0) >= POT_ANGLE_FIRMWARE
-                       and frames[mid][0].get("potAngle") is None]
+                       if (frames[mid][0].get("firmware") or 0) >= ENC_ANGLE_FIRMWARE
+                       and frames[mid][0].get("encAngle") is None]
             if missing:
-                return {"ok": False, "reason": "pot_angle_unavailable", "modules": missing}
+                return {"ok": False, "reason": "enc_angle_unavailable", "modules": missing}
             far = [mid for mid in MODULE_TITLES
-                   if frames[mid][0].get("potAngle") is not None
-                   and abs(frames[mid][0]["potAngle"] - frames[mid][0]["tgt"]) > POT_HOLD_MAX_DEG]
+                   if frames[mid][0].get("encAngle") is not None
+                   and abs(frames[mid][0]["encAngle"] - frames[mid][0]["tgt"]) > ENC_HOLD_MAX_DEG]
             if far:
-                return {"ok": False, "reason": "pot_hold_far", "modules": far}
-        # Выключение проходит и на ходу, и без калибровки: пока удержание само
-        # подтягивает угол, плата занята, и запрет «идёт движение» оставил бы
-        # оператора без выключателя. Ничего опасного ph 0 не делает.
-        command = b"ph 1\n" if action == "on" else b"ph 0\n"
+                return {"ok": False, "reason": "enc_hold_far", "modules": far}
+        command = b"eh 1\n" if action == "on" else b"eh 0\n"
         result = self._queue_motion(command)
-        return {"ok": True, "queued": True, "potHold": action == "on"} if result["ok"] else result
+        return {"ok": True, "queued": True, "encHold": action == "on",
+                "potHold": action == "on"} if result["ok"] else result
+
+    set_pot_hold = set_enc_hold
 
     def calibrate_module(self, module, now=None):
         """Калибровка по оптодатчику одного модуля (FL/FR/RL/RR) или всех (ALL).
@@ -1485,6 +1520,32 @@ class MasterSource:
         if not result["ok"]:
             return result
         return {"ok": True, "queued": True, "module": module}
+
+    def freewheel_module(self, module, free, now=None):
+        """Разблокировать (ENA=LOW, free=True) или заблокировать (ENA=HIGH, free=False) руль."""
+        module = str(module or "").upper()
+        if module not in MODULE_TITLES:
+            return {"ok": False, "reason": "invalid_module"}
+        if not self.serial_ready.is_set():
+            return {"ok": False, "reason": "serial_unavailable"}
+        now = time.time() if now is None else now
+        with self.lock:
+            entry = self.frames.get(module)
+            drive_active = self._module_drive_active(module)
+        if drive_active:
+            return {"ok": False, "reason": "module_busy"}
+        if entry is None or now - entry[1] >= self.STALE_S:
+            return {"ok": False, "reason": "module_offline"}
+        frame = entry[0]
+        if (frame.get("firmware") or 0) < 30:
+            return {"ok": False, "reason": "firmware_update_required"}
+        if frame.get("moving") or frame.get("calib") or frame.get("cycle"):
+            return {"ok": False, "reason": "module_busy"}
+        # Снимаем тягу перед разблокировкой, чтобы ENA не отключился под моментом
+        if free:
+            self.drive(0, now)
+        command = ("u %s %d\n" % (module, 1 if free else 0)).encode("ascii")
+        return self._queue_motion(command)
 
     def drive_limit_percent(self, now=None):
         """Действующий предел тяги: минимум из присланных платами, не выше сервера.
@@ -2110,9 +2171,9 @@ class MasterSource:
                 return {"ok": False, "reason": "serial_unavailable"}
             now = time.time()
             with self.lock:
-                links = {link.module: link for link in (getattr(self, "links", None) or {}).values() if link.module}
+                links = self._modules_to_links()
                 frames = dict(self.frames)
-            if set(links) != set(MODULE_TITLES):
+            if not self._all_modules_found():
                 self._brake_all()
                 return {"ok": False, "reason": "module_offline"}
             if any(m not in frames or now - frames[m][1] >= self.DRIVE_STALE_S for m in MODULE_TITLES):
@@ -2127,7 +2188,9 @@ class MasterSource:
                 self._brake_all()
                 return {"ok": False, "reason": "live_firmware_required"}
             for module in MODULE_TITLES:
-                command = ("j %d %d %d %s\n" % (brake_id, sequence, wheel_percents[module],
+                # Адресуем команду конкретному колесу в порт: на двойном модуле fw30+
+                # один порт сидит на оба колеса — прошивка сама разберётся по имени.
+                command = ("j %s %d %d %d %s\n" % (module, brake_id, sequence, wheel_percents[module],
                                                     _wire_steer_angle(angles[module]))).encode("ascii")
                 try:
                     links[module].commands.put_nowait(_ExpiringCommand(command, deadline))
@@ -2177,7 +2240,7 @@ class MasterSource:
     def brake_for_control(self):
         """Queue a uniquely identified brake and return the ID to be confirmed.
 
-        A plain zero command is not proof that four USB boards have applied it:
+        A plain zero command is not proof that четыре USB-модуля применили it:
         telemetry can predate the request, or acknowledge an older brake.
         """
         if not self.serial_ready.is_set():
@@ -2215,6 +2278,40 @@ class MasterSource:
         with getattr(self, "_commands_lock", nullcontext()):
             self._fanout_commands_locked()
 
+    def _command_for_link(self, command, link):
+        """Подготовить команду к отправке в конкретный link.
+
+        На fw30+ (двойной модуль) команда должна дойти с именем колеса
+        (``w FL 12.5``) — прошивка сама решает, к какому из двух колёс
+        на этом порту она относится. На старых одноканальных прошивках
+        (fw22-29) в порту одно колесо и лишнее имя ломает парсер
+        (``strcmp_P("w")`` не совпадёт с ``"FL"``) — снимаем его.
+        """
+        if link.dual_firmware:
+            return command
+        try:
+            text = bytes(command).decode("ascii")
+        except (UnicodeDecodeError, AttributeError):
+            return command
+        # Адресные команды: <cmd> <COL> <args...> → <cmd> <args...>
+        first_space = text.find(" ")
+        if first_space <= 0:
+            return command
+        head = text[:first_space]
+        tail = text[first_space + 1:]
+        if head in {"w", "t", "u", "j", "zq"}:
+            col_end = tail.find(" ")
+            if col_end < 0:
+                # "<cmd> <COL>\n" — без аргументов; превращаем в "<cmd>\n".
+                col_token = tail.rstrip("\r\n")
+                if col_token in MODULE_TITLES:
+                    return (head + "\n").encode("ascii")
+                return command
+            col_token = tail[:col_end]
+            if col_token in MODULE_TITLES:
+                return (head + " " + tail[col_end + 1:]).encode("ascii")
+        return command
+
     def _fanout_commands_locked(self):
         while True:
             try:
@@ -2226,37 +2323,39 @@ class MasterSource:
             target = self._command_module(command)
             with self.lock:
                 links = list((getattr(self, "links", None) or {}).values())
-            if target and not any(link.module == target for link in links):
+            any_link_for_target = False
+            for link in links:
+                link_modules = link.modules or ({link.module} if link.module else set())
+                if target and target in link_modules:
+                    any_link_for_target = True
+                    break
+            if target and not any_link_for_target:
                 self._note_message(
                     "%s: команда «%s» не доставлена — порт колеса не на связи"
                     % (target, bytes(command).decode("ascii", "ignore").strip()),
                     time.time())
                 continue
             for link in links:
-                if not link.module:
+                if not link.modules and not link.module:
                     # Порт ещё (или уже) не опознан как колесо: писать в него
                     # нельзя — на том же USB может быть лидар, а команды уходят
                     # прямо в его UART (см. _link_worker).
                     continue
-                if target and link.module != target:
+                link_modules = link.modules or ({link.module} if link.module else set())
+                if target and target not in link_modules:
                     continue
                 try:
-                    routed = command
-                    if target:
-                        # The link is already tied to a verified wheel; strip
-                        # its address for the board's local command grammar.
-                        parts = bytes(command).decode("ascii").split()
-                        routed = (" ".join([parts[0]] + parts[2:]) + "\n").encode("ascii")
+                    routed = self._command_for_link(command, link)
                     if self._is_servo_value(routed):
                         # У каждого колеса своя очередь: старая скорость не
-                        # должна задерживать или вытеснять новую. STOP и все
-                        # команды других видов сохраняют свой порядок.
+                        # должна задерживать или вытеснять новую.
                         self._filter_queue(link.commands, lambda queued: not self._is_servo_value(queued))
                     link.commands.put_nowait(routed)
                 except queue.Full:
+                    label = (next(iter(link.modules)) if link.modules else link.module) or "?"
                     self._note_message(
                         "%s: очередь USB переполнена, команда «%s» не доставлена"
-                        % (link.module, bytes(command).decode("ascii", "ignore").strip()),
+                        % (label, bytes(command).decode("ascii", "ignore").strip()),
                         time.time())
 
     @staticmethod
@@ -2639,23 +2738,27 @@ class MasterSource:
         if (line or "").startswith("@Z "):
             ack = parse_full_zero_reply(line)
             with self.lock:
-                if (not ack or not link.module or ack["module"] != link.module or
+                ack_mod = ack.get("module") if isinstance(ack, dict) else None
+                link_mods = link.modules if link.modules else ({link.module} if link.module else set())
+                if (not ack or not link_mods or ack_mod not in link_mods or
                         self.links.get(link.path) is not link or
                         ack["id"] != getattr(self, "_full_zero_request_id", 0)):
                     return False
-                entry = self.frames.get(link.module)
+                entry = self.frames.get(ack_mod)
                 if not entry or (entry[0].get("firmware") or 0) < 23:
                     return False
-                self._full_zero_acks[link.module] = ack
+                self._full_zero_acks[ack_mod] = ack
             return True
         if not getattr(self, "auto_discovery", False):
             module = self._assigned_module(link.path)
             if module is None or not self.feed(line, module=module):
                 return False
             with self.lock:
-                fresh = link.module is None
+                fresh = (module not in link.modules)
+                link.modules.add(module)
+                if link.module is None:
+                    link.module = module
                 self.modules[module] = link.path
-                link.module = module
                 if self.port is None:
                     self.port = link.path
             self.serial_ready.set()
@@ -2683,36 +2786,42 @@ class MasterSource:
             return False
 
         module = frame["mod"]
+        fw = frame.get("firmware") or 0
+        is_dual = fw >= 30
         fault = ""
-        fresh = False
+        fresh_module = False
         memory_fault_started = False
         memory_fault_epoch = 0
         with self._commands_lock:
             with self.lock:
-                fresh = link.module is None
-                old = link.module
-                duplicate = next((other.path for other in self.links.values()
-                                  if other is not link and other.module == module), None)
-                if self.identity_fault:
-                    # Stop a newly discovered wheel once; do not repeatedly
-                    # clear STOP from queues for every subsequent frame.
-                    if fresh:
-                        fault = self.identity_fault
-                elif old and old != module:
-                    fault = "%s: роль колеса изменилась %s → %s" % (link.path, old, module)
-                elif link.legacy_wheel:
+                # Определяем, новый ли это модуль на данном порту
+                fresh_module = module not in link.modules
+                # На двойном порту (fw30+) один порт может объявить два модуля —
+                # это не ошибка «роль изменилась», а нормальный режим.
+                if not is_dual and link.module and link.module != module:
+                    fault = "%s: роль колеса изменилась %s → %s" % (link.path, link.module, module)
+                elif link.legacy_wheel and fw >= 22:
                     fault = "%s: прошивка изменилась на открытом порту" % link.path
-                elif duplicate:
-                    fault = "Две платы сообщают %s: %s и %s" % (module, duplicate, link.path)
-                link.module = module  # verified wheel: include it in emergency STOP
-                if not fault and not self.identity_fault:
-                    old_frame = self.frames.get(module)
-                    memory_fault_started = (frame.get("fullZeroFault") is True and
-                                            (not old_frame or old_frame[0].get("fullZeroFault") is not True))
+                else:
+                    # Проверяем дубликат: тот же модуль на ДРУГОМ порту
+                    duplicate = None
+                    for other in self.links.values():
+                        if other is not link and module in other.modules:
+                            duplicate = other.path; break
+                    if duplicate:
+                        fault = "Два порта сообщают %s: %s и %s" % (module, duplicate, link.path)
+                if not fault:
+                    link.dual_firmware = is_dual
+                    link.modules.add(module)
+                    if link.module is None:
+                        link.module = module  # совместимость со старым кодом
                     self.modules[module] = link.path
                     self.frames[module] = (frame, time.time())
                     if self.port is None:
                         self.port = link.path
+                    old_frame = self.frames.get(module)
+                    memory_fault_started = (frame.get("fullZeroFault") is True and
+                                            (not old_frame or old_frame[0].get("fullZeroFault") is not True))
             if fault:
                 if not self.identity_fault:
                     fault += "; исправьте и перезапустите программу"
@@ -2979,11 +3088,15 @@ class MasterSource:
             # No bytes are written to a candidate until its identity is
             # validated; opening a serial adapter may nevertheless toggle DTR.
             deadline = time.monotonic() + self.PROBE_S
-            while not self._stop and link.module is None and not link.legacy_wheel and time.monotonic() < deadline:
+            # Ждём, пока порт не будет опознан: либо как legacy-колесо, либо
+            # получив @F/@TLM от fw22- (module), либо от fw30+ (modules).
+            while not self._stop and not link.legacy_wheel and time.monotonic() < deadline:
+                if link.module or link.modules:
+                    break
                 raw = self._read_link_chunk(dev)
                 if raw:
                     self._link_bytes(link, raw)
-            if link.module is None and not link.legacy_wheel:
+            if link.module is None and not link.modules and not link.legacy_wheel:
                 detected_lidar = False
                 if self.auto_discovery and self.passive_lidar_probe is not None and not self._stop:
                     try:
@@ -3004,7 +3117,7 @@ class MasterSource:
             identified = True
             # A legacy wheel is held and tagged to protect it from other USB
             # probes, but has no usable position and never gets a writer.
-            if link.module is not None:
+            if link.module is not None or link.modules:
                 writer = threading.Thread(target=self._link_writer, args=(link, dev), daemon=True)
                 writer.start()
             # Отметка «здесь колесо»: лидар такой порт не перебирает — его
@@ -3053,10 +3166,17 @@ class MasterSource:
                     self.links.pop(link.path, None)
                     self._spawning.discard(link.path)
                     self._cooldown[link.path] = time.monotonic() + self.RETRY_S
+                    # Удаляем ВСЕ колёса, сидевшие на этом порту (на fw30+ их 2).
+                    lost_modules = set()
                     if link.module and self.modules.get(link.module) == link.path:
-                        self.modules.pop(link.module, None)
-                        self.frames.pop(link.module, None)
-                        lost_module = link.module
+                        lost_modules.add(link.module)
+                    for m in (link.modules or set()):
+                        if self.modules.get(m) == link.path:
+                            lost_modules.add(m)
+                    for m in lost_modules:
+                        self.modules.pop(m, None)
+                        self.frames.pop(m, None)
+                    lost_module = lost_modules.pop() if len(lost_modules) == 1 else None
                     if not self.modules:
                         self.serial_ready.clear()
                         self.port = None
@@ -3172,21 +3292,23 @@ class MasterSource:
                 frame = entry[0]
                 error = frame.get("calibError")
                 # Keep angle/deg as the step estimate used by the control stack.
-                # The UI may show the separate, same-frame A0 measurement, and
-                # must label a fallback to steps instead of calling it actual.
-                pot_angle = frame.get("potAngle")
-                if (not frame.get("pot") or frame.get("potMode") is not True or not frame.get("cal")
+                # Измерение с датчика обратной связи (энкодер KY-040 вместо
+                # энкодера). Если показание невалидно — UI показывает угол
+                # по шагам и обязан это явно подписать.
+                enc_angle = frame.get("encAngle")
+                if (not frame.get("enc") or frame.get("encMode") is not True or not frame.get("cal")
                         or frame.get("calib") or frame.get("fullZeroFault") is not False
-                        or not isinstance(pot_angle, (int, float))
-                        or isinstance(pot_angle, bool) or not math.isfinite(pot_angle)
-                        or abs(pot_angle) > 180):
-                    pot_angle = None
+                        or not isinstance(enc_angle, (int, float))
+                        or isinstance(enc_angle, bool) or not math.isfinite(enc_angle)
+                        or abs(enc_angle) > 180):
+                    enc_angle = None
                 step_angle = round(frame["deg"], 2)
                 motors.append({"id": mid, "title": MODULE_TITLES[mid],
                                "angle": step_angle,
-                               "potAngle": round(pot_angle, 2) if pot_angle is not None else None,
-                               "displayAngle": round(pot_angle, 2) if pot_angle is not None else step_angle,
-                               "angleSource": "pot" if pot_angle is not None else "steps",
+                               "encAngle": round(enc_angle, 2) if enc_angle is not None else None,
+                               "potAngle": round(enc_angle, 2) if enc_angle is not None else None,
+                               "displayAngle": round(enc_angle, 2) if enc_angle is not None else step_angle,
+                               "angleSource": "enc" if enc_angle is not None else "steps",
                                "targetAngle": round(frame["tgt"], 2),
                                "rpm": frame.get("rpm"), "temp": None,
                                "drivePercent": frame.get("drivePercent"),
@@ -3196,10 +3318,12 @@ class MasterSource:
                                "calibErrorText": CALIB_ERRORS.get(error) if error else None,
                                "firmware": frame.get("firmware"),
                                "fullZeroFault": frame.get("fullZeroFault"),
-                               "pot": frame.get("pot", False),
-                               "potMode": frame.get("potMode"),
-                               "potHold": frame.get("potHold"),
-                               # SC отдельно от старых rpm/tach; знак не измеряется.
+                               "enc": frame.get("enc", False),
+                               "encMode": frame.get("encMode"),
+                               "encHold": frame.get("encHold"),
+                               "pot": frame.get("enc", False),
+                               "potMode": frame.get("encMode"),
+                               "potHold": frame.get("encHold"),
                                "tach": frame.get("tach"),
                                "driveMaxPercent": frame.get("driveMaxPercent"),
                                "driveDutyPermille": frame.get("driveDutyPermille"),
@@ -3217,9 +3341,11 @@ class MasterSource:
                                "cycling": frame.get("cycle", False)})
             else:
                 motors.append({"id": mid, "title": MODULE_TITLES[mid], "angle": None,
-                               "potAngle": None, "displayAngle": None, "angleSource": None,
+                               "encAngle": None, "potAngle": None,
+                               "displayAngle": None, "angleSource": None,
                                "targetAngle": None, "rpm": None, "temp": None,
                                "drivePercent": None, "homed": None, "online": False, "fault": None,
+                               "enc": None, "encMode": None, "encHold": None,
                                "pot": None, "potMode": None, "potHold": None,
                                "tach": None, "driveMaxPercent": None,
                                "driveDutyPermille": None, "driveServoValue": None, "tachHz": None,

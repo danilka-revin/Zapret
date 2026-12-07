@@ -1,4 +1,4 @@
-/* Режим подтверждается только свежей телеметрией всех четырёх плат. */
+/* Режим подтверждается только свежей телеметрией всех модулей. */
 (function () {
   'use strict';
   let pending = false;
@@ -7,9 +7,9 @@
   let host;
   const errors = {
     firmware_update_required: 'Обновите прошивки мастера и всех трёх слейвов.',
-    module_offline: 'Нужна связь со всеми четырьмя платами.',
+    module_offline: 'Нужна связь со всеми модулями.',
     module_busy: 'Сначала остановите тягу, повороты и калибровку.',
-    zero_required: 'Включите режим с потенциометром и задайте ноль всех колёс.',
+    zero_required: 'Включите режим с энкодером и задайте ноль всех колёс.',
     pin_required: 'Разблокируйте управление PIN-кодом.',
     estop: 'Включён E-STOP.',
     control_not_supported: 'Режим недоступен для этого источника.'
@@ -23,17 +23,17 @@
         host.setAttribute('aria-labelledby', 'pot-mode-title');
         host.innerHTML = '<div class="calibration-card__head">' +
           '<span class="calibration-card__icon" aria-hidden="true">◔</span>' +
-          '<div><span class="calibration-card__eyebrow">ДАТЧИК ПОЛОЖЕНИЯ</span><h5 id="pot-mode-title">Потенциометр</h5></div></div>' +
+          '<div><span class="calibration-card__eyebrow">ДАТЧИК ПОЛОЖЕНИЯ</span><h5 id="pot-mode-title">Энкодер</h5></div></div>' +
           '<p class="calibration-card__description">Выберите, как измерять угол поворота колёс.</p>' +
-          '<label class="pot-mode__field"><span>Режим датчика</span><select aria-label="Режим потенциометра" disabled>' +
-          '<option value="unknown">Нет подтверждения</option><option value="on">С потенциометром</option><option value="off">Без потенциометра</option></select></label>' +
-          '<button class="calibration-secondary" type="button" disabled>Калибровать потенциометры (±60°)</button>' +
+          '<label class="pot-mode__field"><span>Режим датчика</span><select aria-label="Режим энкодера" disabled>' +
+          '<option value="unknown">Нет подтверждения</option><option value="on">С энкодером</option><option value="off">Без энкодера</option></select></label>' +
+          '<button class="calibration-secondary" type="button" disabled>Калибровать энкодеры (±60°)</button>' +
           '<small class="calibration-card__footnote">Без датчика угол считается по шагам, без доводки; ноль руля обязателен. После перезапуска платы — режим с датчиком, активная доводка выключена.</small>' +
           '<span class="calibration-status" role="status"></span><span class="calibration-alert" role="alert"></span>';
         parent.appendChild(host);
         host.querySelector('select').addEventListener('change', e => { const action = e.target.value; e.target.value = 'unknown'; void send(action); });
         host.querySelector('button').addEventListener('click', () => {
-          if (window.confirm('Все колёса повернутся на −60° и +60°. Освободите пространство вокруг колёс. Начать калибровку потенциометров?')) void send('calibrate');
+          if (window.confirm('Все колёса повернутся на −60° и +60°. Освободите пространство вокруг колёс. Начать калибровку энкодеров?')) void send('calibrate');
         });
       }
       const motors = (state && state.motors) || [];
@@ -53,13 +53,13 @@
         : !authorized ? 'Разблокируйте управление PIN-кодом.'
         : state && state.estop && (state.estop.latched || state.estop.unknown) ? 'E-STOP: настройка недоступна.'
         : state && state.neutral && state.neutral.locked ? 'Сначала верните и подтвердите тормоз.'
-        : !ready ? 'Нужны связь со всеми платами и прошивка с поддержкой режимов.'
+        : !ready ? 'Нужны связь со всеми модулями и прошивка с поддержкой режимов.'
         : busy ? 'Идёт движение или калибровка — сначала остановите.'
         : mode === 'unknown' ? 'Режимы плат различаются — выберите общий режим.'
-        : mode === 'off' ? 'Подтверждено: без потенциометра.'
+        : mode === 'off' ? 'Подтверждено: без энкодера.'
         : !motors.every(m => m.homed) ? 'Сначала задайте ноль всех колёс для калибровки датчиков.'
-        : motors.every(m => m.pot) ? 'С потенциометром: датчики откалиброваны.'
-        : 'С потенциометром: нужна калибровка датчиков.';
+        : motors.every(m => m.pot) ? 'С энкодером: датчики откалиброваны.'
+        : 'С энкодером: нужна калибровка датчиков.';
       // Live regions should announce changes, not the same text on every poll.
       if (status.textContent !== statusText) status.textContent = statusText;
     }

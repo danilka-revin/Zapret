@@ -10,8 +10,8 @@
     const messages = {
       brake_unconfirmed: 'Не все платы подтвердили тормоз. Проверьте связь и повторите.',
       neutral_firmware_required: 'Платы не передают подтверждение тормоза. Проверьте прошивки.',
-      module_offline: 'Нет свежей связи со всеми четырьмя платами.',
-      serial_unavailable: 'Нет связи с платами колёс.',
+      module_offline: 'Нет свежей связи со всеми модулями.',
+      serial_unavailable: 'Нет связи с модулями колёс.',
       module_busy: 'Дождитесь остановки колёс и рулевых модулей.',
       sc_invalid: 'Нет корректных показаний SC на всех колёсах.',
       command_failed: 'Не удалось запросить тормоз. Проверьте связь и повторите.'
@@ -34,7 +34,7 @@
       if (!lastLocked) { note = ''; return; }
       button.disabled = !fresh || !state || pending || !!waitingUntil || state.phase === 'restoring';
       const text = !fresh || !state ? 'Нет связи: состояние тормоза неизвестно.'
-        : pending || waitingUntil || state.phase === 'restoring' ? 'Запрошено торможение · ждём подтверждение всех четырёх плат…'
+        : pending || waitingUntil || state.phase === 'restoring' ? 'Запрошено торможение · ждём подтверждение всех модулей…'
         : messages[state.reason] || note || 'Обнаружено неподтверждённое состояние тормоза. Верните тормоз.';
       if (status.textContent !== text) status.textContent = text;
     }

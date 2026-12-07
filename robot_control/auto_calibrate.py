@@ -4,17 +4,17 @@
 владеет USB-линками четырёх колёс. При старте киоск сам один раз за жизнь
 процесса выполняет фиксированную последовательность:
 
-0. **проверка связи** — убедиться, что все четыре платы (FL/FR/RL/RR) дают
+0. **проверка связи** — убедиться, что все колёса (FL/FR/RL/RR) дают
    свежие кадры телеметрии; какие именно модули отсутствуют — пишется в
    журнал каждые 60 с;
-1. **калибровка руля по оптодатчику** — команда ``k`` у всех четырёх колёс
+1. **калибровка руля по оптодатчику** — команда ``k`` у всех колёс
    (поиск флажка в пределах ±125°, прошивка ``CALIB_TIMEOUT_MS`` = 120 с);
-2. **режим и калибровка потенциометров** — команда ``pm 1`` + ``q``
+2. **режим и калибровка энкодеров** — команда ``em 1`` + ``q``
    (ноль 0°, −60°, +60°, наклон сохраняется в EEPROM).
 
-Порядок жёсткий: потенциометру нужен ноль руля (``zero_set``), который даёт
-только оптическая калибровка, поэтому сначала колёса, потом потенциометры —
-и только при свежих кадрах от всех четырёх модулей.
+Порядок жёсткий: энкодеру нужен ноль руля (``zero_set``), который даёт
+только оптическая калибровка, поэтому сначала колёса, потом энкодеры —
+и только при свежих кадрах от всех модулей.
 
 Калибровка руля физически вращает колесо, поэтому:
 
@@ -83,7 +83,7 @@ def _set_status(phase: str, reason: str = "", modules: dict | None = None) -> No
 
 
 def check_connection(source, *, now_fn=None) -> dict[str, Any]:
-    """Синхронная проверка связи с четырьмя платами колёс.
+    """Синхронная проверка связи со всеми модулями колёс.
 
     Возвращает ``{ok, connected, missing, stale, frames}``. Не отправляет
     команды — только читает свежие кадры. Используется как первый шаг
@@ -191,7 +191,7 @@ def _pot_done(source, now: float) -> bool:
 
 
 def _pot_ready(source, now: float) -> list[str]:
-    """Список модулей, у которых потенциометр НЕ подтверждён после q."""
+    """Список модулей, у которых энкодер НЕ подтверждён после q."""
     fresh = _all_fresh(source, now)
     if fresh is None:
         return list(MODULE_IDS)
@@ -251,7 +251,7 @@ def run(source, latched, *, sleep=time.sleep, monotonic=time.monotonic,
         else:
             log.info("автокалибровка: %s", message)
 
-    # --- 0. ждём подключения всех четырёх + явная проверка связи ------------ #
+    # --- 0. ждём подключения всех + явная проверка связи ------------ #
     if latched() is not None:
         _set_status("error", "estop")
         note("warn", "E-STOP взведён до старта — автокалибровка отменена")
@@ -276,7 +276,7 @@ def run(source, latched, *, sleep=time.sleep, monotonic=time.monotonic,
         sleep(POLL_SEC)
     diag = check_connection(source, now_fn=now)
     _set_status("running", "wheel")
-    note("ok", "все четыре модуля подключены — калибрую руль (оптодатчик)")
+    note("ok", "все модули подключены — калибрую руль (оптодатчик)")
 
     # --- 1. калибровка руля по оптодатчику --------------------------------- #
     _set_status("running", "wheel")
@@ -287,7 +287,7 @@ def run(source, latched, *, sleep=time.sleep, monotonic=time.monotonic,
         note("err", "калибровка руля не запущена: %s" % (result.get("reason") or "unknown"))
         return {"ok": False, "reason": result.get("reason"), "stage": "wheel"}
     # Сначала обязательно дождаться старта: иначе свежее «cal=…, calib=0»
-    # выглядит как мгновенное завершение и мы бы ушли на потенциометры
+    # выглядит как мгновенное завершение и мы бы ушли на энкодеры
     # прямо во время разворота колёс.
     state = _wait_for(lambda: _wheels_started(source, now()),
                       timeout=WHEEL_START_TIMEOUT_SEC,
@@ -298,7 +298,7 @@ def run(source, latched, *, sleep=time.sleep, monotonic=time.monotonic,
         return {"ok": False, "reason": "estop", "stage": "wheel"}
     if state != "ok":
         _set_status("error", "not_started")
-        note("err", "калибровка руля не стартовала: платы не отреагировали на k (связь?) — потенциометры пропускаю")
+        note("err", "калибровка руля не стартовала: модули не отреагировали на k (связь?) — энкодеры пропускаю")
         return {"ok": False, "reason": "not_started", "stage": "wheel"}
     state = _wait_for(lambda: _wheels_done(source, now()), timeout=WHEEL_DONE_TIMEOUT_SEC,
                       sleep=sleep, monotonic=monotonic, latched=latched)
@@ -308,25 +308,25 @@ def run(source, latched, *, sleep=time.sleep, monotonic=time.monotonic,
         return {"ok": False, "reason": "estop", "stage": "wheel"}
     if state != "ok":
         _set_status("error", "timeout")
-        note("err", "калибровка руля не завершилась за %d с — потенциометры пропускаю" %
+        note("err", "калибровка руля не завершилась за %d с — энкодеры пропускаю" %
              int(WHEEL_DONE_TIMEOUT_SEC))
         return {"ok": False, "reason": "timeout", "stage": "wheel"}
     missing = _wheels_homed(source, now())
     if missing:
         _set_status("error", "not_homed", {"missing": missing})
-        note("err", "калибровка руля завершилась, но ноль не задан у: %s — потенциометры пропускаю"
+        note("err", "калибровка руля завершилась, но ноль не задан у: %s — энкодеры пропускаю"
              % ", ".join(missing))
         return {"ok": False, "reason": "not_homed", "stage": "wheel", "modules": missing}
     _set_status("running", "pot")
-    note("ok", "калибровка руля завершена: ноль по датчику у всех четырёх")
+    note("ok", "калибровка руля завершена: ноль по датчику у всех")
 
-    # --- 2. режим потенциометра --------------------------------------------- #
+    # --- 2. режим энкодера --------------------------------------------- #
     _set_status("running", "pot_mode")
     result = _queue_with_retry(lambda: source.set_pot_mode("on"), latched, note,
-                               sleep, "включение потенциометра")
+                               sleep, "включение энкодера")
     if not result.get("ok"):
         _set_status("error", result.get("reason") or "pot_mode")
-        note("err", "режим потенциометра не включён: %s" % (result.get("reason") or "unknown"))
+        note("err", "режим энкодера не включён: %s" % (result.get("reason") or "unknown"))
         return {"ok": False, "reason": result.get("reason"), "stage": "pot_mode"}
     def _pot_mode_confirmed() -> bool:
         fresh = _all_fresh(source, now())
@@ -336,50 +336,50 @@ def run(source, latched, *, sleep=time.sleep, monotonic=time.monotonic,
                           timeout=POT_MODE_TIMEOUT_SEC, sleep=sleep, monotonic=monotonic, latched=latched)
     if confirmed == "estop":
         _set_status("error", "estop")
-        note("warn", "E-STOP взведён перед калибровкой потенциометров — последовательность прервана")
+        note("warn", "E-STOP взведён перед калибровкой энкодеров — последовательность прервана")
         return {"ok": False, "reason": "estop", "stage": "pot_mode"}
     if confirmed != "ok":
-        # pm 1 ставится в очередь всем четырём разом; молчание платы видно
+        # em 1 ставится в очередь всем четырём разом; молчание платы видно
         # по кадрам ниже — q всё равно попробуем, отказ вернёт причина.
-        note("warn", "платы не подтвердили pm 1 в кадрах — продолжаю с калибровкой потенциометра")
+        note("warn", "модули не подтвердили em 1 в кадрах — продолжаю с калибровкой энкодера")
 
-    # --- 3. калибровка потенциометров ---------------------------------------- #
+    # --- 3. калибровка энкодеров ---------------------------------------- #
     _set_status("running", "pot")
-    note("info", "калибрую потенциометры (ноль 0°, −60°, +60°)…")
+    note("info", "калибрую энкодеры (ноль 0°, −60°, +60°)…")
     result = _queue_with_retry(lambda: source.set_pot_mode("calibrate"), latched, note,
-                               sleep, "калибровка потенциометра")
+                               sleep, "калибровка энкодера")
     if not result.get("ok"):
         _set_status("error", result.get("reason") or "pot")
-        note("err", "калибровка потенциометра не запущена: %s" % (result.get("reason") or "unknown"))
+        note("err", "калибровка энкодера не запущена: %s" % (result.get("reason") or "unknown"))
         return {"ok": False, "reason": result.get("reason"), "stage": "pot"}
     state = _wait_for(lambda: any(f.get("calib") or f.get("moving") for f in _fresh_frames(source, now()).values()),
                       timeout=POT_START_TIMEOUT_SEC, sleep=sleep, monotonic=monotonic, latched=latched)
     if state == "estop":
         _set_status("error", "estop")
-        note("warn", "E-STOP взведён до старта калибровки потенциометров — последовательность прервана")
+        note("warn", "E-STOP взведён до старта калибровки энкодеров — последовательность прервана")
         return {"ok": False, "reason": "estop", "stage": "pot"}
     if state != "ok":
         _set_status("error", "not_started")
-        note("err", "калибровка потенциометра не стартовала: платы не отреагировали на q (связь?)")
+        note("err", "калибровка энкодера не стартовала: модули не отреагировали на q (связь?)")
         return {"ok": False, "reason": "not_started", "stage": "pot"}
     state = _wait_for(lambda: _pot_done(source, now()), timeout=POT_DONE_TIMEOUT_SEC,
                       sleep=sleep, monotonic=monotonic, latched=latched)
     if state == "estop":
         _set_status("error", "estop")
-        note("warn", "E-STOP взведён во время калибровки потенциометров — последовательность прервана")
+        note("warn", "E-STOP взведён во время калибровки энкодеров — последовательность прервана")
         return {"ok": False, "reason": "estop", "stage": "pot"}
     if state != "ok":
         _set_status("error", "timeout")
-        note("err", "калибровка потенциометра не завершилась за %d с" % int(POT_DONE_TIMEOUT_SEC))
+        note("err", "калибровка энкодера не завершилась за %d с" % int(POT_DONE_TIMEOUT_SEC))
         return {"ok": False, "reason": "timeout", "stage": "pot"}
     missing = _pot_ready(source, now())
     if missing:
         _set_status("error", "not_calibrated", {"missing": missing})
-        note("err", "потенциометр не подтверждён у: %s — проверьте датчик A0 и провод" %
+        note("err", "энкодер не подтверждён у: %s — проверьте KY-040 и провод" %
              ", ".join(missing))
         return {"ok": False, "reason": "not_calibrated", "stage": "pot", "modules": missing}
     _set_status("done", "ok")
-    note("ok", "калибровка потенциометров завершена у всех четырёх; режим потенциометра включён")
+    note("ok", "калибровка энкодеров завершена у всех; режим энкодера включён")
     return {"ok": True, "stage": "done"}
 
 

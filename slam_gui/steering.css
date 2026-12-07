@@ -111,9 +111,17 @@
 .rc-steering-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .rc-steering-card { min-width: 0; padding: 13px; border: 1px solid #2a2428; border-radius: 12px; background: #17171a; }
 .rc-steering-card.error { border-color: #c0505a; }
-.rc-steering-card > header { margin-bottom: 9px; }
+.rc-steering-card.freewheel { border-color: #5a7a2a; background: #1a1d14; }
+.rc-steering-card.freewheel input[data-range], .rc-steering-card.freewheel [data-send],
+.rc-steering-card.freewheel [data-step], .rc-steering-card.freewheel [data-center],
+.rc-steering-card.freewheel [data-origin], .rc-steering-card.freewheel [data-calib] { opacity: .45; pointer-events: none; }
+.rc-steering-card > header { margin-bottom: 9px; gap: 8px; }
 .rc-steering-card > header b { font-size: 16px; }
 .rc-steering-card > header span, .rc-steering-card small { color: #a2949a; font-size: 11px; }
+.rc-freewheel-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: #a2949a; cursor: pointer; user-select: none; }
+.rc-freewheel-toggle input { accent-color: #88c050; width: 14px; height: 14px; margin: 0; }
+.rc-freewheel-toggle input:checked + span { color: #9bd85f; }
+.rc-steering-card.freewheel .rc-freewheel-toggle span { color: #9bd85f; }
 .rc-steering-card .wheel-port { display: flex; gap: 6px; min-width: 0; margin-bottom: 8px; color: #a2949a; font-size: 11px; line-height: 1.25; }
 .rc-steering-card .wheel-port span:last-child { min-width: 0; color: #f4f4f6; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .rc-steering-values { margin-bottom: 8px; color: #a2949a; font-size: 11px; }

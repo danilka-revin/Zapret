@@ -28,7 +28,7 @@
     geometryCalibrated: 'геометрия уточнена (необязательно)',
     cameraPortsDistinct: 'камеры назначены на разные порты',
     driveReady: 'шасси готово к тяге', steerReady: 'адресное руление доступно',
-    chassisLink: 'связь с платами колёс (@TLM)', wheelsOnline: 'все 4 колеса онлайн',
+    chassisLink: 'связь с модулями колёс (@TLM)', wheelsOnline: 'все колёса онлайн',
     depthFresh: 'свежий навигационный кадр Kinect 360',
     imuFresh: 'свежий гироскоп / наклон',
     wheelFeedback: 'свежая телеметрия SC всех колёс', brakeFeedback: 'подтверждаемый STOP',

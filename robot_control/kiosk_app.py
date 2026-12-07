@@ -823,7 +823,7 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
             log.error("BMS: жду владельца проверки USB-портов колёс")
     if not config.testing and config.slam_source == "master":
         # Ярлык «Запустить робот»: сначала проверяем связь (4 платы FL/FR/RL/RR),
-        # затем один раз за запуск калибруем руль (оптодатчик, k) и потенциометры
+        # затем один раз за запуск калибруем руль (оптодатчик, k) и энкодеры
         # (pm 1 + q). Выключить: RC_AUTO_CALIBRATE=0.
         from . import auto_calibrate
         auto_calibrate.start(state)
@@ -1415,6 +1415,23 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
     @app.get(KIOSK_URL_PATH)
     def kiosk():
         return _send(KIOSK_PAGE)
+
+    # Статические файлы бортового экрана (JS/CSS/картинки): отдаём напрямую из slam_gui/,
+    # без кэширования, чтобы после обновления интерфейс сразу подхватывал новые скрипты.
+    @app.get("/<path:name>")
+    def static_kiosk_file(name: str):
+        import os
+        # Защита от обхода каталога
+        safe_name = os.path.normpath(name).lstrip("/\\")
+        if safe_name.startswith("..") or os.path.isabs(safe_name):
+            return jsonify(ok=False, error="недопустимый путь"), 400
+        target = GUI_DIR / safe_name
+        if not target.is_file():
+            return jsonify(ok=False, error="файл не найден"), 404
+        # Не перехватываем уже объявленные API/страницы — Flask проверяет
+        # маршруты в порядке регистрации; если дошли до catch-all, значит
+        # больше конкретного маршрута на этот путь нет.
+        return _send(safe_name)
 
     @app.get("/devices")
     def device_page():
@@ -2243,21 +2260,33 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
         result, status = dispatch_steering_zero(state.source, request.get_json(silent=True))
         return jsonify(result), status
 
+    @app.post("/api/kiosk_freewheel")
+    def api_kiosk_freewheel():
+        if state is None:
+            return jsonify({"ok": False, "error": "no source"}), 503
+        if request.headers.get(STEERING_COMMAND_HEADER) != STEERING_COMMAND_HEADER_VALUE:
+            return jsonify({"ok": False, "reason": "request_header_required"}), 400
+        if bool((request.get_json(silent=True) or {}).get("free")):
+            navigation.cancel("Разблокировка руля — автономный маршрут остановлен.")
+        from robot_control.slam import dispatch_freewheel
+        result, status = dispatch_freewheel(state.source, request.get_json(silent=True))
+        return jsonify(result), status
+
     @app.post("/api/kiosk_pot_mode")
     def api_kiosk_pot_mode():
         if state is None:
             return jsonify({"ok": False, "reason": "serial_unavailable"}), 503
         if request.headers.get(STEERING_COMMAND_HEADER) != STEERING_COMMAND_HEADER_VALUE:
             return jsonify({"ok": False, "reason": "request_header_required"}), 400
-        navigation.cancel("Смена режима потенциометра — маршрут остановлен.")
+        navigation.cancel("Смена режима энкодера — маршрут остановлен.")
         result, status = dispatch_pot_mode(state.source, request.get_json(silent=True))
         return jsonify(result), status
 
     @app.post("/api/kiosk_pot_hold")
     def api_kiosk_pot_hold():
-        """Активное удержание угла (ph 0/1) со всех четырёх плат.
+        """Активное удержание угла (ph 0/1) со всех модулей.
 
-        Как и смена режима потенциометра, это команда руления: заголовок
+        Как и смена режима энкодера, это команда руления: заголовок
         X-Robot-Control обязателен, маршрут отменяется, PIN на киоске не нужен.
         """
         if state is None:

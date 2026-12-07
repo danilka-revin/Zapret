@@ -22,13 +22,13 @@
     invalid_value: 'Проверьте числа: цель и процент в допустимых пределах.',
     maneuver_busy: 'Другой манёвр уже идёт — сначала СТОП.',
     module_busy: 'Сначала остановите тягу и дождитесь, пока колёса встанут.',
-    module_offline: 'Нужна свежая телеметрия всех четырёх колёс.',
+    module_offline: 'Нужна свежая телеметрия всех колёс.',
     serial_unavailable: 'Нет связи с USB-платами.',
     not_homed: 'У колеса нет нуля — сначала калибровка по датчику.',
     steering_timeout: 'Колёса не успели встать в углы манёвра.',
     sc_firmware_required: 'Для одометрии обновите все платы до fw17.',
     brake_firmware_required: 'Нужно подтверждение тормоза всех плат fw17.',
-    brake_unconfirmed: 'Тормоз не подтверждён всеми платами.',
+    brake_unconfirmed: 'Тормоз не подтверждён всеми модулями.',
     sc_invalid: 'Нет корректных счётчиков SC.',
     sc_changed: 'Счётчик SC изменился или плата перезапустилась.',
     sc_stalled: 'Один из датчиков SC молчит — тяга снята.',
@@ -58,7 +58,7 @@
   const feedback = Object.create(null);
   const sending = Object.create(null);
   // Сколько даём колесу доехать и остановиться, прежде чем признать команду
-  // неисполненной: 90° — это 1,2 с хода плюс доводка по потенциометру.
+  // неисполненной: 90° — это 1,2 с хода плюс доводка по энкодеру.
   const PENDING_SETTLE_MS = 4000;
   // Аварийный срок, если телеметрия от колеса вообще перестала приходить.
   const PENDING_TELEMETRY_TIMEOUT_MS = 15000;
@@ -129,7 +129,7 @@
         </div>
         <section class="rc-presets" aria-label="Пресеты руления">
           <div class="rc-presets-head">
-            <div><b>Быстрые режимы</b><small>Пресет выставляет углы всех четырёх колёс в пределах <span data-rc-steer-limit>±100°</span>; тяга — кнопками «Движение» в самом низу окна.</small></div>
+            <div><b>Быстрые режимы</b><small>Пресет выставляет углы всех колёс в пределах <span data-rc-steer-limit>±100°</span>; тяга — кнопками «Движение» в самом низу окна.</small></div>
             <span id="rc-preset-status" role="status">Проверка связи…</span>
           </div>
           <div id="rc-preset-grid" class="rc-preset-grid"></div>
@@ -142,7 +142,14 @@
         </section>
         <div class="rc-steering-grid">${IDS.map((id) => `
           <article class="rc-steering-card" data-rc-steering="${id}">
-            <header><b>${id}<small>${WHEEL_NAMES[id]}</small></b><span data-status>нет связи</span></header>
+            <header>
+              <b>${id}<small>${WHEEL_NAMES[id]}</small></b>
+              <label class="rc-freewheel-toggle" title="При включении руль разблокирован — можно поворачивать колесо рукой. Команды поворота не выполняются.">
+                <input type="checkbox" data-freewheel disabled>
+                <span>Свободно</span>
+              </label>
+              <span data-status>нет связи</span>
+            </header>
             <div class="wheel-port"><span>USB</span><span data-port>—</span></div>
             <div class="rc-steering-values"><span>Сейчас <b data-current>—</b></span><span>Цель <b data-target>0°</b></span></div>
             <div class="rc-angle-source" data-angle-source>нет свежих данных</div>
@@ -527,7 +534,7 @@
     if (steerEntry && !moving) {
       // Колесо остановилось. Цель достигнута — либо команда дошла до платы и
       // колесо встало там, где смогло (упор, остаток после доводки по
-      // потенциометру). Держать карточку заблокированной дальше незачем:
+      // энкодеру). Держать карточку заблокированной дальше незачем:
       // раньше она отвисала лишь через 15 с, и всё это время колесо нельзя
       // было ни тронуть, ни понять, что с ним случилось.
       const want = Number(entry.angle);
@@ -584,8 +591,8 @@
 
   const DRIVE_REASON_TEXT = {
     serial_unavailable: 'Нет связи с USB-мастером.',
-    module_offline: 'Нет свежей телеметрии всех четырёх модулей.',
-    drive_firmware_required: 'Обновите прошивку всех четырёх плат для тяги и watchdog.',
+    module_offline: 'Нет свежей телеметрии всех колёс.',
+    drive_firmware_required: 'Обновите прошивку всех модулей для тяги и watchdog.',
     not_homed: 'Сначала откалибруйте колёса по датчику (или задайте 0° вручную).',
     module_busy: 'Дождитесь остановки рулевых модулей.',
     steering_misaligned: 'Для тяги колёса должны смотреть в одном направлении (±2,5°).',
@@ -772,7 +779,7 @@
       // экран называет предел, который прислала плата.
       modeEl.textContent = drive.available
         ? 'Привод: ШИМ на входе «P» · тахометр SC (90 пер/об) · предел ' + max + '%'
-        : 'Привод: нет связи с платами колёс.';
+        : 'Привод: нет связи с модулями колёс.';
     }
     const supported = !!(snapshot && snapshot.steeringControl && snapshot.steeringControl.available);
     const authorizedForDrive = authorized && supported && !!drive.available;
@@ -924,6 +931,36 @@
     card.querySelector('[data-send]').addEventListener('click', () => void sendAngle(id));
     card.querySelector('[data-origin]').addEventListener('click', () => void setZero(id));
     card.querySelector('[data-calib]').addEventListener('click', () => void calibrate(id));
+    const freewheel = card.querySelector('[data-freewheel]');
+    if (freewheel) freewheel.addEventListener('change', () => void toggleFreewheel(id, freewheel.checked));
+  }
+
+  async function toggleFreewheel(id, unlocked) {
+    const card = document.querySelector('[data-rc-steering="' + id + '"]');
+    if (!card) return;
+    if (!authorized) {
+      if (card.querySelector('[data-freewheel]')) card.querySelector('[data-freewheel]').checked = false;
+      alert('Сначала разблокируйте PIN.');
+      return;
+    }
+    try {
+      const { response, body } = await json('api/kiosk_freewheel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Robot-Control': 'steering' },
+        body: JSON.stringify({ module: id, free: unlocked })
+      });
+      if (!response.ok || !body.ok) {
+        if (card.querySelector('[data-freewheel]')) card.querySelector('[data-freewheel]').checked = !unlocked;
+        const msg = card.querySelector('[data-message]');
+        if (msg) { msg.textContent = (body && (body.error || body.reason)) || 'Не удалось переключить'; }
+      } else {
+        card.classList.toggle('freewheel', !!unlocked);
+        const msg = card.querySelector('[data-message]');
+        if (msg) msg.textContent = unlocked ? 'Руль разблокирован — можно поворачивать рукой' : 'Руль заблокирован';
+      }
+    } catch (e) {
+      if (card.querySelector('[data-freewheel]')) card.querySelector('[data-freewheel]').checked = !unlocked;
+    }
   }
 
   async function unlock() {

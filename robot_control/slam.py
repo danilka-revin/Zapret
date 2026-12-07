@@ -417,6 +417,31 @@ def _steering_command(source, body):
     return failure, status
 
 
+def dispatch_freewheel(source, body):
+    """Разблокировать/заблокировать руль одного модуля (ENA=LOW/HIGH)."""
+    if estop_latch.latched() is not None:
+        return {"ok": False, "reason": "estop"}, 409
+    if not isinstance(body, dict) or set(body) != {"module", "free"}:
+        return {"ok": False, "reason": "payload"}, 400
+    module = str(body.get("module") or "").upper()
+    if module not in {"FL", "FR", "RL", "RR"}:
+        return {"ok": False, "reason": "invalid_module"}, 400
+    free = bool(body.get("free"))
+    # Снимаем тягу перед разблокировкой: иначе ENA=LOW отключится под моментом
+    drive_cmd = getattr(source, "drive", None)
+    if callable(drive_cmd) and free:
+        try: drive_cmd(0)
+        except Exception: pass
+    method = getattr(source, "freewheel_module", None)
+    if callable(method):
+        result = method(module, free)
+        if isinstance(result, dict) and result.get("ok"):
+            return {"ok": True, "module": module, "free": free}, 200
+        reason = (result or {}).get("reason", "command_failed")
+        return {"ok": False, "reason": reason}, 409
+    return {"ok": False, "reason": "control_not_supported"}, 409
+
+
 def dispatch_steering_zero(source, body):
     """Проверить payload и поставить в очередь программный ноль одного модуля."""
     result, status = _steering_zero(source, body)
@@ -564,10 +589,10 @@ def dispatch_pot_mode(source, body):
 
 
 def dispatch_pot_hold(source, body):
-    """Активное удержание угла (ph 0/1) — отдельно от режима потенциометра.
+    """Активное удержание угла (eh 0/1) — отдельно от режима энкодера.
 
     Строгий payload: ровно ``{"action": "on"|"off"}``. E-STOP отклоняется до
-    любой работы с платами: удержание двигает колесо, а под защёлкой сервер
+    любой работы с модулями: удержание двигает колесо, а под защёлкой сервер
     не отправляет ни одной команды движения.
     """
     if estop_latch.latched() is not None:
@@ -1340,6 +1365,21 @@ def create_blueprint(state, guard=None, *, csrf_header_ok=None,
         return _send(CONSOLE_PAGE)
 
     bp.add_url_rule("/index.html", endpoint="console_page", view_func=guard(console))
+
+    # Статические файлы интерфейса (JS/CSS/изображения) — всё лежит в slam_gui/,
+    # отдаём их напрямую с no-store, чтобы после обновления не оставалась старая
+    # версия скриптов/стилей из кэша браузера.
+    @bp.get("/<path:name>")
+    @guard
+    def static_file(name: str):
+        # Защита от обхода пути: не даём вылезти из каталога slam_gui наверх
+        safe_name = os.path.normpath(name).lstrip("/\\")
+        if safe_name.startswith("..") or os.path.isabs(safe_name):
+            return jsonify(ok=False, error="недопустимый путь"), 400
+        target = GUI_DIR / safe_name
+        if not target.is_file():
+            return jsonify(ok=False, error="файл не найден"), 404
+        return _send(safe_name)
 
     @bp.get("/scan")
     @guard
