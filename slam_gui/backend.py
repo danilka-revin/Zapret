@@ -653,7 +653,13 @@ class _WakeQueue(queue.Queue):
 
 
 class _WheelLink:
-    """Открытый USB-порт колеса: очередь команд и привязанное имя модуля."""
+    """Открытый USB-порт колеса: очередь команд и набор опознанных на нём модулей.
+
+    С новой двухканальной прошивкой fw30 один порт может обслуживать два колеса
+    (например FL+FR на переднем модуле), поэтому self.module оставлен для
+    обратной совместимости (первое опознанное колесо), а основной набор —
+    self.modules.
+    """
 
     def __init__(self, path):
         self.path = path
@@ -661,7 +667,9 @@ class _WheelLink:
         self.fingerprint = None
         self.rx = bytearray()
         self.rx_discard = False
-        self.module = None               # опознанное колесо (FL/FR/RL/RR)
+        self.module = None               # первое опознанное колесо (совместимость)
+        self.modules = set()             # все колёса на этом порту
+        self.dual_firmware = False       # признак двухканальной прошивки fw30+
         self.legacy_wheel = False        # wheel protocol without a checked role
         self.commands = queue.Queue(maxsize=16)
         # One dedicated writer waits on this queue while the reader blocks on
@@ -837,6 +845,21 @@ class MasterSource:
         self._hold_ports = False
         threading.Thread(target=self._reader, daemon=True).start()
 
+    def _modules_to_links(self):
+        """Словарь имя колеса → ссылка на его порт (учитывает двойные модули fw30+)."""
+        out = {}
+        links = getattr(self, "links", None) or {}
+        for link in links.values():
+            mods = link.modules if link.modules else ({link.module} if link.module else set())
+            for m in mods:
+                out[m] = link
+        return out
+
+    def _all_modules_found(self):
+        """Все четыре колеса опознаны (неважно, на 2 или 4 портах)."""
+        frames = getattr(self, "frames", None) or {}
+        return all(m in frames for m in MODULE_TITLES)
+
     @property
     def ports_held(self):
         """Порты колёс сейчас отпущены под ручную прошивку."""
@@ -952,17 +975,18 @@ class MasterSource:
     def _command_module(command):
         """Какому колесу адресована команда: «w FL 12.5» или «t FL 8» → ``FL``.
 
-        Прошивка колеса и так игнорирует чужое имя, но сервер предпочитает
-        не слать лишние байты: адресная команда уходит на свой порт. Имя
-        снимается перед отправкой (см. :meth:`_fanout_commands`), потому что
-        прошивка ждёт «w 12.5» и «t 8».
+        Адресные команды (w/t/u/j/zq) несут имя колеса вторым токеном.
+        Широковещательные (b/z/n/s q/k/p/?/e0/e1) уходят всем портам.
+        На двойной прошивке fw30+ имя остаётся в кадре при отправке
+        (прошивка разбирает его сама); на старых одноканальных прошивках
+        имя снимается в :meth:`_command_for_link`.
         """
         try:
             text = bytes(command).decode("ascii", "ignore").strip()
         except Exception:                     # noqa: BLE001 — битые байты не команда
             return None
         parts = text.split()
-        if len(parts) >= 2 and parts[0].lower() in ("w", "t", "v", "b", "m"):
+        if len(parts) >= 2 and parts[0].lower() in ("w", "t", "u", "j", "zq", "v", "b", "m"):
             token = parts[1].upper()
             if token in MODULE_TITLES:
                 return token
@@ -1048,16 +1072,17 @@ class MasterSource:
                 return {"ok": False, "reason": "full_zero_eeprom_fault"}
             now = time.time()
             with self.lock:
-                links = [link for link in self.links.values() if link.module == module]
+                link = self._modules_to_links().get(module)
                 entry = self.frames.get(module)
-                if len(links) != 1 or not entry or now - entry[1] >= self.DRIVE_STALE_S:
+                if link is None or not entry or now - entry[1] >= self.DRIVE_STALE_S:
                     return {"ok": False, "reason": "module_offline"}
                 if ((entry[0].get("firmware") or 0) < 23 or
                         type(entry[0].get("fullZeroFault")) is not bool):
                     return {"ok": False, "reason": "firmware_update_required"}
-                link = links[0]
-                command = (("w %.1f\n" % angle) if angle is not None else "")
-                command += "zq %d\n" % request_id
+                # Отсылаем адресную команду: w <col> угол / zq <id> → колесо
+                # на двойном порту разбирает само, чужое игнорирует.
+                wcmd = ("w %s %.1f\n" % (module, angle)) if angle is not None else ""
+                command = wcmd + ("zq %s %d\n" % (module, request_id))
                 try:
                     # Set the ID while the state lock is held, before the
                     # writer can cause an ACK to be parsed by the reader.
@@ -1079,9 +1104,9 @@ class MasterSource:
                 return {"ok": False, "reason": "neutral_locked"}
             now = time.time()
             with self.lock:
-                links = {link.module: link for link in self.links.values() if link.module}
+                links = self._modules_to_links()
                 frames = dict(self.frames)
-            if set(links) != set(MODULE_TITLES) or len(self.links) < len(MODULE_TITLES):
+            if not self._all_modules_found():
                 return {"ok": False, "reason": "module_offline"}
             if any(m not in frames or now - frames[m][1] >= self.DRIVE_STALE_S or
                    (frames[m][0].get("firmware") or 0) < 23 for m in MODULE_TITLES):
@@ -1130,9 +1155,9 @@ class MasterSource:
                 return {"ok": False, "reason": "neutral_locked"}
             now = time.time()
             with self.lock:
-                links = {link.module: link for link in self.links.values() if link.module}
+                links = self._modules_to_links()
                 frames = dict(self.frames)
-            if set(links) != set(MODULE_TITLES):
+            if not self._all_modules_found():
                 return {"ok": False, "reason": "module_offline"}
             for module in MODULE_TITLES:
                 entry = frames.get(module)
@@ -1502,12 +1527,14 @@ class MasterSource:
         if entry is None or now - entry[1] >= self.STALE_S:
             return {"ok": False, "reason": "module_offline"}
         frame = entry[0]
+        if (frame.get("firmware") or 0) < 30:
+            return {"ok": False, "reason": "firmware_update_required"}
         if frame.get("moving") or frame.get("calib") or frame.get("cycle"):
             return {"ok": False, "reason": "module_busy"}
         # Снимаем тягу перед разблокировкой, чтобы ENA не отключился под моментом
         if free:
             self.drive(0, now)
-        command = ("u%s %d\n" % (module, 1 if free else 0)).encode("ascii")
+        command = ("u %s %d\n" % (module, 1 if free else 0)).encode("ascii")
         return self._queue_motion(command)
 
     def drive_limit_percent(self, now=None):
@@ -2134,9 +2161,9 @@ class MasterSource:
                 return {"ok": False, "reason": "serial_unavailable"}
             now = time.time()
             with self.lock:
-                links = {link.module: link for link in (getattr(self, "links", None) or {}).values() if link.module}
+                links = self._modules_to_links()
                 frames = dict(self.frames)
-            if set(links) != set(MODULE_TITLES):
+            if not self._all_modules_found():
                 self._brake_all()
                 return {"ok": False, "reason": "module_offline"}
             if any(m not in frames or now - frames[m][1] >= self.DRIVE_STALE_S for m in MODULE_TITLES):
@@ -2151,7 +2178,9 @@ class MasterSource:
                 self._brake_all()
                 return {"ok": False, "reason": "live_firmware_required"}
             for module in MODULE_TITLES:
-                command = ("j %d %d %d %s\n" % (brake_id, sequence, wheel_percents[module],
+                # Адресуем команду конкретному колесу в порт: на двойном модуле fw30+
+                # один порт сидит на оба колеса — прошивка сама разберётся по имени.
+                command = ("j %s %d %d %d %s\n" % (module, brake_id, sequence, wheel_percents[module],
                                                     _wire_steer_angle(angles[module]))).encode("ascii")
                 try:
                     links[module].commands.put_nowait(_ExpiringCommand(command, deadline))
@@ -2239,6 +2268,40 @@ class MasterSource:
         with getattr(self, "_commands_lock", nullcontext()):
             self._fanout_commands_locked()
 
+    def _command_for_link(self, command, link):
+        """Подготовить команду к отправке в конкретный link.
+
+        На fw30+ (двойной модуль) команда должна дойти с именем колеса
+        (``w FL 12.5``) — прошивка сама решает, к какому из двух колёс
+        на этом порту она относится. На старых одноканальных прошивках
+        (fw22-29) в порту одно колесо и лишнее имя ломает парсер
+        (``strcmp_P("w")`` не совпадёт с ``"FL"``) — снимаем его.
+        """
+        if link.dual_firmware:
+            return command
+        try:
+            text = bytes(command).decode("ascii")
+        except (UnicodeDecodeError, AttributeError):
+            return command
+        # Адресные команды: <cmd> <COL> <args...> → <cmd> <args...>
+        first_space = text.find(" ")
+        if first_space <= 0:
+            return command
+        head = text[:first_space]
+        tail = text[first_space + 1:]
+        if head in {"w", "t", "u", "j", "zq"}:
+            col_end = tail.find(" ")
+            if col_end < 0:
+                # "<cmd> <COL>\n" — без аргументов; превращаем в "<cmd>\n".
+                col_token = tail.rstrip("\r\n")
+                if col_token in MODULE_TITLES:
+                    return (head + "\n").encode("ascii")
+                return command
+            col_token = tail[:col_end]
+            if col_token in MODULE_TITLES:
+                return (head + " " + tail[col_end + 1:]).encode("ascii")
+        return command
+
     def _fanout_commands_locked(self):
         while True:
             try:
@@ -2250,37 +2313,39 @@ class MasterSource:
             target = self._command_module(command)
             with self.lock:
                 links = list((getattr(self, "links", None) or {}).values())
-            if target and not any(link.module == target for link in links):
+            any_link_for_target = False
+            for link in links:
+                link_modules = link.modules or ({link.module} if link.module else set())
+                if target and target in link_modules:
+                    any_link_for_target = True
+                    break
+            if target and not any_link_for_target:
                 self._note_message(
                     "%s: команда «%s» не доставлена — порт колеса не на связи"
                     % (target, bytes(command).decode("ascii", "ignore").strip()),
                     time.time())
                 continue
             for link in links:
-                if not link.module:
+                if not link.modules and not link.module:
                     # Порт ещё (или уже) не опознан как колесо: писать в него
                     # нельзя — на том же USB может быть лидар, а команды уходят
                     # прямо в его UART (см. _link_worker).
                     continue
-                if target and link.module != target:
+                link_modules = link.modules or ({link.module} if link.module else set())
+                if target and target not in link_modules:
                     continue
                 try:
-                    routed = command
-                    if target:
-                        # The link is already tied to a verified wheel; strip
-                        # its address for the board's local command grammar.
-                        parts = bytes(command).decode("ascii").split()
-                        routed = (" ".join([parts[0]] + parts[2:]) + "\n").encode("ascii")
+                    routed = self._command_for_link(command, link)
                     if self._is_servo_value(routed):
                         # У каждого колеса своя очередь: старая скорость не
-                        # должна задерживать или вытеснять новую. STOP и все
-                        # команды других видов сохраняют свой порядок.
+                        # должна задерживать или вытеснять новую.
                         self._filter_queue(link.commands, lambda queued: not self._is_servo_value(queued))
                     link.commands.put_nowait(routed)
                 except queue.Full:
+                    label = (next(iter(link.modules)) if link.modules else link.module) or "?"
                     self._note_message(
                         "%s: очередь USB переполнена, команда «%s» не доставлена"
-                        % (link.module, bytes(command).decode("ascii", "ignore").strip()),
+                        % (label, bytes(command).decode("ascii", "ignore").strip()),
                         time.time())
 
     @staticmethod
@@ -2663,23 +2728,27 @@ class MasterSource:
         if (line or "").startswith("@Z "):
             ack = parse_full_zero_reply(line)
             with self.lock:
-                if (not ack or not link.module or ack["module"] != link.module or
+                ack_mod = ack.get("module") if isinstance(ack, dict) else None
+                link_mods = link.modules if link.modules else ({link.module} if link.module else set())
+                if (not ack or not link_mods or ack_mod not in link_mods or
                         self.links.get(link.path) is not link or
                         ack["id"] != getattr(self, "_full_zero_request_id", 0)):
                     return False
-                entry = self.frames.get(link.module)
+                entry = self.frames.get(ack_mod)
                 if not entry or (entry[0].get("firmware") or 0) < 23:
                     return False
-                self._full_zero_acks[link.module] = ack
+                self._full_zero_acks[ack_mod] = ack
             return True
         if not getattr(self, "auto_discovery", False):
             module = self._assigned_module(link.path)
             if module is None or not self.feed(line, module=module):
                 return False
             with self.lock:
-                fresh = link.module is None
+                fresh = (module not in link.modules)
+                link.modules.add(module)
+                if link.module is None:
+                    link.module = module
                 self.modules[module] = link.path
-                link.module = module
                 if self.port is None:
                     self.port = link.path
             self.serial_ready.set()
@@ -2707,36 +2776,42 @@ class MasterSource:
             return False
 
         module = frame["mod"]
+        fw = frame.get("firmware") or 0
+        is_dual = fw >= 30
         fault = ""
-        fresh = False
+        fresh_module = False
         memory_fault_started = False
         memory_fault_epoch = 0
         with self._commands_lock:
             with self.lock:
-                fresh = link.module is None
-                old = link.module
-                duplicate = next((other.path for other in self.links.values()
-                                  if other is not link and other.module == module), None)
-                if self.identity_fault:
-                    # Stop a newly discovered wheel once; do not repeatedly
-                    # clear STOP from queues for every subsequent frame.
-                    if fresh:
-                        fault = self.identity_fault
-                elif old and old != module:
-                    fault = "%s: роль колеса изменилась %s → %s" % (link.path, old, module)
-                elif link.legacy_wheel:
+                # Определяем, новый ли это модуль на данном порту
+                fresh_module = module not in link.modules
+                # На двойном порту (fw30+) один порт может объявить два модуля —
+                # это не ошибка «роль изменилась», а нормальный режим.
+                if not is_dual and link.module and link.module != module:
+                    fault = "%s: роль колеса изменилась %s → %s" % (link.path, link.module, module)
+                elif link.legacy_wheel and fw >= 22:
                     fault = "%s: прошивка изменилась на открытом порту" % link.path
-                elif duplicate:
-                    fault = "Две платы сообщают %s: %s и %s" % (module, duplicate, link.path)
-                link.module = module  # verified wheel: include it in emergency STOP
-                if not fault and not self.identity_fault:
-                    old_frame = self.frames.get(module)
-                    memory_fault_started = (frame.get("fullZeroFault") is True and
-                                            (not old_frame or old_frame[0].get("fullZeroFault") is not True))
+                else:
+                    # Проверяем дубликат: тот же модуль на ДРУГОМ порту
+                    duplicate = None
+                    for other in self.links.values():
+                        if other is not link and module in other.modules:
+                            duplicate = other.path; break
+                    if duplicate:
+                        fault = "Два порта сообщают %s: %s и %s" % (module, duplicate, link.path)
+                if not fault:
+                    link.dual_firmware = is_dual
+                    link.modules.add(module)
+                    if link.module is None:
+                        link.module = module  # совместимость со старым кодом
                     self.modules[module] = link.path
                     self.frames[module] = (frame, time.time())
                     if self.port is None:
                         self.port = link.path
+                    old_frame = self.frames.get(module)
+                    memory_fault_started = (frame.get("fullZeroFault") is True and
+                                            (not old_frame or old_frame[0].get("fullZeroFault") is not True))
             if fault:
                 if not self.identity_fault:
                     fault += "; исправьте и перезапустите программу"
@@ -3003,11 +3078,15 @@ class MasterSource:
             # No bytes are written to a candidate until its identity is
             # validated; opening a serial adapter may nevertheless toggle DTR.
             deadline = time.monotonic() + self.PROBE_S
-            while not self._stop and link.module is None and not link.legacy_wheel and time.monotonic() < deadline:
+            # Ждём, пока порт не будет опознан: либо как legacy-колесо, либо
+            # получив @F/@TLM от fw22- (module), либо от fw30+ (modules).
+            while not self._stop and not link.legacy_wheel and time.monotonic() < deadline:
+                if link.module or link.modules:
+                    break
                 raw = self._read_link_chunk(dev)
                 if raw:
                     self._link_bytes(link, raw)
-            if link.module is None and not link.legacy_wheel:
+            if link.module is None and not link.modules and not link.legacy_wheel:
                 detected_lidar = False
                 if self.auto_discovery and self.passive_lidar_probe is not None and not self._stop:
                     try:
@@ -3028,7 +3107,7 @@ class MasterSource:
             identified = True
             # A legacy wheel is held and tagged to protect it from other USB
             # probes, but has no usable position and never gets a writer.
-            if link.module is not None:
+            if link.module is not None or link.modules:
                 writer = threading.Thread(target=self._link_writer, args=(link, dev), daemon=True)
                 writer.start()
             # Отметка «здесь колесо»: лидар такой порт не перебирает — его
@@ -3077,10 +3156,17 @@ class MasterSource:
                     self.links.pop(link.path, None)
                     self._spawning.discard(link.path)
                     self._cooldown[link.path] = time.monotonic() + self.RETRY_S
+                    # Удаляем ВСЕ колёса, сидевшие на этом порту (на fw30+ их 2).
+                    lost_modules = set()
                     if link.module and self.modules.get(link.module) == link.path:
-                        self.modules.pop(link.module, None)
-                        self.frames.pop(link.module, None)
-                        lost_module = link.module
+                        lost_modules.add(link.module)
+                    for m in (link.modules or set()):
+                        if self.modules.get(m) == link.path:
+                            lost_modules.add(m)
+                    for m in lost_modules:
+                        self.modules.pop(m, None)
+                        self.frames.pop(m, None)
+                    lost_module = lost_modules.pop() if len(lost_modules) == 1 else None
                     if not self.modules:
                         self.serial_ready.clear()
                         self.port = None
