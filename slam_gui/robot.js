@@ -305,7 +305,7 @@
     const online = motors.filter((m) => m && m.online).length;
     const parts = [];
     if (d.mode) parts.push(d.mode);
-    parts.push('модулей: ' + online + '/4');
+    parts.push('колес: ' + online + '/4');
     if (moving) parts.push('рулевых модулей в движении ' + moving);
     parts.push(link ? 'связь: ок' : 'нет связи');
     setText($('chassis-meta'), parts.join(' · '));

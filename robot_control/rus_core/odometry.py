@@ -48,7 +48,7 @@ def _solve3(a: List[List[float]], b: List[float]):
 
 
 class SwerveOdometry:
-    """Восстановление скорости корпуса по данным 4 модулей."""
+    """Восстановление скорости корпуса по данным 4 колёс."""
 
     def __init__(self, wheelbase: float, track: float):
         self.positions = {

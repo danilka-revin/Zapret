@@ -25,22 +25,22 @@ assert.deepEqual(Array.from(live.wheels, w => w.angle), angles);
 assert.equal(live.driving, true);
 assert.equal(live.speed, .25);
 assert.ok(live.wheels.every(w => w.angleSource === 'steps'));
-// The picture uses the same distinct A0 reading as the cards, while stale,
+// The picture uses the same distinct encoder reading as the cards, while stale,
 // disabled, and old-firmware samples remain labelled step estimates.
 const fl = payload.motors.find(w => w.id === 'FL');
-Object.assign(fl, {firmware: 26, pot: true, potMode: true, fullZeroFault: false, potAngle: -8.25});
+Object.assign(fl, {firmware: 26, enc: true, encMode: true, fullZeroFault: false, encAngle: -8.25});
 model.update(payload, 10000);
 assert.equal(model.state(10001).wheels[0].angle, -8.25);
-assert.equal(model.state(10001).wheels[0].angleSource, 'pot');
-assert.match(model.summary(model.state(10001)).rows[0], /FL -8\.3° A0/);
-fl.pot = false;
+assert.equal(model.state(10001).wheels[0].angleSource, 'enc');
+assert.match(model.summary(model.state(10001)).rows[0], /FL -8\.3° энкодер/);
+fl.enc = false;
 model.update(payload, 10000);
 assert.equal(model.state(10001).wheels[0].angle, 24);
 assert.equal(model.state(10001).wheels[0].angleSource, 'steps');
-fl.pot = true;
+fl.enc = true;
 model.update(payload, 10000);
 assert.equal(model.state(13000).wheels[0].angle, null);
-delete fl.firmware; delete fl.pot; delete fl.potMode; delete fl.fullZeroFault; delete fl.potAngle;
+delete fl.firmware; delete fl.enc; delete fl.encMode; delete fl.fullZeroFault; delete fl.encAngle;
 model.update(payload, 10000);
 
 const operations = [];

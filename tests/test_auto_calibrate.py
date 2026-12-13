@@ -31,7 +31,7 @@ class FakeClock:
 
 
 class FakeSource:
-    """Четыре платы с кадрами @TLM и очередью команд, как у мастера."""
+    """Четыре колеса (два модуля) с кадрами @TLM и очередью команд, как у мастера."""
 
     name = "master"
     supports_calibration = True
@@ -156,9 +156,9 @@ def test_happy_path_wheels_first_then_pots_for_all_four():
         ("set_pot_mode", "calibrate"),
     ]
     texts = [msg for _, msg in entries]
-    assert any("все четыре модуля подключены" in msg for msg in texts)
+    assert any("все модули подключены" in msg for msg in texts)
     assert any("калибровка руля завершена" in msg for msg in texts)
-    assert any("калибровка потенциометров завершена" in msg for msg in texts)
+    assert any("калибровка энкодеров завершена" in msg for msg in texts)
 
 
 def test_waits_for_the_fourth_module_before_sending_anything():

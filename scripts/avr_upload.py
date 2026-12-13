@@ -365,7 +365,7 @@ def build(sketch_dir: Path, out_dir: Path, strict: bool = False) -> Path:
     def compile_object(command: list[str], target: Path, source: Path) -> None:
         """Не пересобирать одно и то же: ядро и библиотеки не меняются.
 
-        Сборка ядра — это десятки файлов; без кеша каждая из четырёх плат
+        Сборка ядра — это десятки файлов; без кеша каждая из двух плат
         стоила бы полминуты. Кеш лежит рядом с .hex (var/firmware-build/<колесо>).
         """
         if not clean and target.is_file() and target.stat().st_mtime >= source.stat().st_mtime:

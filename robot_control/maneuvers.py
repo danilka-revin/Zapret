@@ -711,7 +711,7 @@ class ManeuverRunner:
         targets = {module: int(signs[module] * level) for module in MODULES}
         heartbeat = now - self._sent_at >= self.SEND_INTERVAL_S
         # Сначала — общая команда, если всем колёсам ехать в одну сторону:
-        # одна строка в порт вместо четырёх.
+        # одна строка в порт вместо четырёх адресных.
         if len(set(targets.values())) == 1 and heartbeat:
             percent = next(iter(targets.values()))
             self._sent = {m: percent for m in MODULES}

@@ -100,9 +100,9 @@ def test_broadcast_command_never_goes_to_an_unidentified_port():
     src.lock = threading.Lock()
     src.commands = queue.Queue()
     src.messages = []
-    blind = types.SimpleNamespace(module=None, path="/dev/not-a-wheel",
+    blind = types.SimpleNamespace(module=None, modules=set(), path="/dev/not-a-wheel",
                                   commands=queue.Queue(maxsize=8))
-    wheel = types.SimpleNamespace(module="FL", path="/dev/wheel",
+    wheel = types.SimpleNamespace(module="FL", modules={"FL"}, path="/dev/wheel",
                                   commands=queue.Queue(maxsize=8))
     src.links = {blind.path: blind, wheel.path: wheel}
 

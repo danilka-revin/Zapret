@@ -100,7 +100,7 @@ def test_state_exposes_fresh_sensor_separately_and_stale_is_not_displayed():
     src.feed(full(backend, raw=-1234, deg=2), now=100)
     motor = next(m for m in src.read(now=100.2)["motors"] if m["id"] == "FR")
     assert motor["angle"] == 2 and motor["potAngle"] == -12.34
-    assert motor["displayAngle"] == -12.34 and motor["angleSource"] == "pot"
+    assert motor["displayAngle"] == -12.34 and motor["angleSource"] == "enc"
     stale = next(m for m in src.read(now=102)["motors"] if m["id"] == "FR")
     assert not stale["online"] and stale["angle"] is stale["potAngle"] is stale["displayAngle"] is None
     src.feed(full(backend, fw=25, raw=None, deg=2), now=100)
@@ -116,11 +116,11 @@ def test_hold_preflight_names_the_blocking_wheel_and_off_remains_available():
         src.feed(full(backend, mid, raw=0), now=100)
     src.feed(full(backend, "RL", raw=1550), now=100)
     result = src.set_pot_hold("on", now=100.2)
-    assert result == {"ok": False, "reason": "pot_hold_far", "modules": ["RL"]}
+    assert result == {"ok": False, "reason": "enc_hold_far", "modules": ["RL"]}
     assert src.commands.empty()
     src.feed(full(backend, "RL", raw=32767), now=100)
     assert src.set_pot_hold("on", now=100.2) == {
-        "ok": False, "reason": "pot_angle_unavailable", "modules": ["RL"]}
+        "ok": False, "reason": "enc_angle_unavailable", "modules": ["RL"]}
     src.feed(full(backend, "RL", raw=0, zfault=1), now=100)
     assert src.set_pot_hold("on", now=100.2) == {
         "ok": False, "reason": "full_zero_eeprom_fault", "modules": ["RL"]}
@@ -130,4 +130,4 @@ def test_hold_preflight_names_the_blocking_wheel_and_off_remains_available():
         "ok": False, "reason": "keyboard_active", "modules": ["FR"]}
     assert src.commands.empty()
     assert src.set_pot_hold("off", now=100.2)["ok"]
-    assert src.commands.get_nowait() == b"ph 0\n"
+    assert src.commands.get_nowait() == b"eh 0\n"

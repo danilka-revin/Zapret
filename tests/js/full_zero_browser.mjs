@@ -74,7 +74,7 @@ try {
   assert(actions.some(body => body.action === 'adjust' && body.module === 'FL' && body.delta === 0.1), JSON.stringify(actions));
   assert(actions.some(body => body.action === 'adjust' && body.module === 'FR' && body.delta === -0.1));
   await page.locator('#full-zero-save').click();
-  await page.waitForFunction(() => document.querySelector('#full-zero-message').textContent.includes('все четыре платы подтвердили'), null, {timeout: 12000});
+  await page.waitForFunction(() => document.querySelector('#full-zero-message').textContent.includes('все модули подтвердили'), null, {timeout: 12000});
   for (const id of ['FL', 'FR', 'RL', 'RR']) {
     assert.match(await page.locator('#full-zero-state-' + id).innerText(), /запись подтверждена/);
   }

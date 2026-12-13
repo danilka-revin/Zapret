@@ -69,7 +69,7 @@ try:
 except ImportError:  # pragma: no cover - не-POSIX платформы
     fcntl = None  # type: ignore[assignment]
 
-from flask import Flask, Response, g, jsonify, redirect, request
+from flask import Flask, Response, current_app, g, jsonify, redirect, request
 from werkzeug.serving import make_server
 
 from robot_control import estop as estop_latch
@@ -85,6 +85,8 @@ from robot_control.full_zero import FullZeroControl
 from robot_control.neutral import NeutralControl
 from robot_control.slam import (
     GUI_DIR,
+    catch_all_status,
+    is_private_asset,
     KIOSK_PAGE,
     KIOSK_URL_PATH,
     STEERING_COMMAND_HEADER,
@@ -822,7 +824,7 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
         if not getattr(wheel_source, "auto_discovery", False):
             log.error("BMS: жду владельца проверки USB-портов колёс")
     if not config.testing and config.slam_source == "master":
-        # Ярлык «Запустить робот»: сначала проверяем связь (4 платы FL/FR/RL/RR),
+        # Ярлык «Запустить робот»: сначала проверяем связь (2 модуля FL/FR/RL/RR),
         # затем один раз за запуск калибруем руль (оптодатчик, k) и энкодеры
         # (pm 1 + q). Выключить: RC_AUTO_CALIBRATE=0.
         from . import auto_calibrate
@@ -1420,19 +1422,32 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
 
     # Статические файлы бортового экрана (JS/CSS/картинки): отдаём напрямую из slam_gui/,
     # без кэширования, чтобы после обновления интерфейс сразу подхватывал новые скрипты.
-    @app.get("/<path:name>")
+    @app.route("/<path:name>", methods=["GET", "HEAD", "OPTIONS",
+                                        "POST", "PUT", "PATCH", "DELETE"])
     def static_kiosk_file(name: str):
         import os
         # Защита от обхода каталога
         safe_name = os.path.normpath(name).lstrip("/\\")
         if safe_name.startswith("..") or os.path.isabs(safe_name):
             return jsonify(ok=False, error="недопустимый путь"), 400
+        if is_private_asset(safe_name):
+            return jsonify(ok=False, error="файл не найден"), 404
         target = GUI_DIR / safe_name
         if not target.is_file():
-            return jsonify(ok=False, error="файл не найден"), 404
-        # Не перехватываем уже объявленные API/страницы — Flask проверяет
-        # маршруты в порядке регистрации; если дошли до catch-all, значит
-        # больше конкретного маршрута на этот путь нет.
+            # Не перехватываем уже объявленные API/страницы — если дошли до
+            # catch-all, конкретного маршрута на этот путь нет. Отличаем
+            # «пути нет» (404) от «метода нет» (405), как ждут тесты API.
+            status = catch_all_status(current_app, request.path, request.method)
+            if status is None:
+                status = 405 if request.method != "GET" else 404
+            if request.path.startswith("/api/"):
+                # Тот же контракт, что у errorhandler(404) основного приложения.
+                return jsonify(error="method_not_allowed" if status == 405
+                               else "not_found"), status
+            return jsonify(ok=False,
+                           error="method_not_allowed" if status == 405 else "файл не найден"), status
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            return jsonify(ok=False, error="method_not_allowed"), 405
         return _send(safe_name)
 
     @app.get("/devices")
@@ -3450,7 +3465,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     # Настройки (заодно подхватываем .env — например RC_KIOSK_OPEN).
-    # По умолчанию используются четыре колеса по своему USB; стенд включается
+    # По умолчанию используются два модуля (по 2 колеса), каждый со своим USB; стенд включается
     # явно: RC_SLAM_SOURCE=none ./run_kiosk.py
     cfg = Config.from_env()
     if args.source:

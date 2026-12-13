@@ -40,9 +40,25 @@
 #include <Servo.h>
 
 // ======================== КОНФИГУРАЦИЯ СБОРКИ =============================
-// Выберите тип модуля перед прошивкой:
+// Выберите тип модуля перед прошивкой.
+//
+// Токены FRONT/REAR обязаны быть числами: необъявленный идентификатор в
+// препроцессоре превращается в 0, поэтому «#if MODULE_TYPE == FRONT» давал
+// бы «0 == 0» и у ЗАДНЕГО модуля остались бы имена FL/FR (обе платы
+// заявляли бы FL — сервер ловил бы «Два порта сообщают FL»). А в C++
+// выражение «MODULE_TYPE==FRONT» вообще не компилируется: 'FRONT' was not
+// declared in this scope. Числа снимают обе проблемы; строку ниже меняет
+// scripts/sync_firmware_desktop.sh (sed по «^#define MODULE_TYPE»).
+#ifndef FRONT
+#define FRONT 1
+#endif
+#ifndef REAR
+#define REAR 2
+#endif
+#ifndef MODULE_TYPE
 #define MODULE_TYPE FRONT
 //#define MODULE_TYPE REAR
+#endif
 
 // Скорость порта и прочие константы
 #define SERIAL_BAUD               115200
@@ -606,38 +622,19 @@ void send_fast_tlm(Wheel& wh) {
                   | (wh.calibrated?0x02:0)
                   | (cal_now?0x04:0)
                   | (opto_hit?0x08:0)
-                  | (enc_ready && enc_on ? (0x80 | 0x1000) : 0)
+                  | (enc_ready ? 0x80 : 0)
+                  | (enc_on ? 0x1000 : 0)
                   | (wh.calibrated?0x20:0)
                   | (enc_h ? 0x8000 : 0);
   uint32_t edges = wh.tach_edges;
   interrupts();
   int deg_c = (int32_t)(steps_to_deg(cur - wh.zero_step) * 100);
   int tgt_c = (int32_t)(steps_to_deg(tgt - wh.zero_step) * 100);
-  Serial.print(F("@F "));
-  Serial.print(FIRMWARE_PROTOCOL); Serial.print(' ');
   // Роль в формате сервера: FL=1, FR=2, RL=3, RR=4.
   uint8_t role = (strcasecmp(wh.name,"FL")==0)?1
                : (strcasecmp(wh.name,"FR")==0)?2
                : (strcasecmp(wh.name,"RL")==0)?3 : 4;
-  Serial.print(role); Serial.print(' ');
-  Serial.print(deg_c); Serial.print(' '); Serial.print(tgt_c); Serial.print(' ');
-  Serial.print(status); Serial.print(' ');
-  Serial.print(wh.drive_percent); Serial.print(' ');
-  Serial.print(DRIVE_MAX_PERCENT); Serial.print(' ');
-  // sv в @F — тоже 0..180 (угол сервы в старой шкале).
-  Serial.print(map(wh.servo_us, 1500, 2000, 0, 180)); Serial.print(' ');
-  Serial.print(wh.rpm_x10); Serial.print(' ');
-  Serial.print(wh.tach_hz); Serial.print(' ');
-  Serial.print(TACH_EDGES_PER_REV); Serial.print(' ');
-  Serial.print(edges); Serial.print(' ');
   bool recent = wh.tach_has_edge && (micros() - wh.tach_last_edge_us < TACH_MAX_SILENCE_US);
-  Serial.print(recent?1:0); Serial.print(' ');
-  Serial.print(wh.brake_id); Serial.print(' ');
-  Serial.print(neutral_id); Serial.print(' ');
-  Serial.print(neutral_locked?1:0); Serial.print(' ');
-  Serial.print(live_id); Serial.print(' ');
-  Serial.print(live_seq); Serial.print(' ');
-  Serial.print(millis()); Serial.print(' ');
   // en= — угол по энкодеру в сотых градуса (аналог pa= для потенциометра)
   int enc_c = 0;
   if (enc_ready) {
@@ -647,11 +644,30 @@ void send_fast_tlm(Wheel& wh) {
   } else {
     enc_c = (int32_t)(steps_to_deg(cur - wh.zero_step) * 100);  // запас: угол по шагам
   }
-  Serial.println(enc_c);
+  // sv в @F — тоже 0..180 (угол сервы в старой шкале).
+  // Кадр собирается в буфер, а не печатается по частям: сервер принимает @F
+  // только с CRC16/Modbus в конце (parse_fast_wheel_line отбрасывает строку
+  // без четырёхзначного контрольного суммы). Без CRC быстрый опрос 30 мс
+  // молча отбрасывался целиком и сервер видел бы только @TLM раз в 200 мс.
+  char line[160];
+  int n = snprintf(line, sizeof(line),
+      "@F %u %u %ld %ld %u %d %d %u %u %u %u %lu %u %lu %lu %u %lu %lu %lu %ld",
+      (unsigned)FIRMWARE_PROTOCOL, (unsigned)role, (long)deg_c, (long)tgt_c,
+      (unsigned)status, (int)wh.drive_percent, (int)DRIVE_MAX_PERCENT,
+      (unsigned)map(wh.servo_us, 1500, 2000, 0, 180),
+      (unsigned)wh.rpm_x10, (unsigned)wh.tach_hz, (unsigned)TACH_EDGES_PER_REV,
+      (unsigned long)edges, (unsigned)(recent?1:0),
+      (unsigned long)wh.brake_id, (unsigned long)neutral_id,
+      (unsigned)(neutral_locked?1:0), (unsigned long)live_id,
+      (unsigned long)live_seq, (unsigned long)millis(), (long)enc_c);
+  if (n < 0 || n >= (int)sizeof(line) - 8) return;
+  uint16_t crc = crc16(line, (uint16_t)n);
+  snprintf(line + n, sizeof(line) - n, " %04X\r\n", (unsigned)crc);
+  Serial.print(line);
 }
 
 // ---- разбор команды ----
-void exec_local(Wheel& wh, const char* cmd, char* args); // ниже
+void exec_local(Wheel& wh, const char* cmd, const char* args); // ниже
 
 void handle_line(char* line) {
   // разбить: команда + аргументы
@@ -680,9 +696,11 @@ void handle_line(char* line) {
   }
   // e0/e1 — физически подключить/отключить энкодеры (прерывания).
   // Используйте e1 после установки KY-040; при e0 энкодер не опрашивается.
-  if (strcasecmp(cmd,"e")==0) {
+  // Принимаем и слитную форму «e1», и с пробелом «e 1»: docs/motor_modules_datasheet.md
+  // и firmware/README.md оперируют именно «e1», а сервер шлёт его в слитном виде.
+  if (strcasecmp(cmd,"e")==0 || strcasecmp(cmd,"e1")==0 || strcasecmp(cmd,"e0")==0) {
     char* a = strtok_r(nullptr," \t",&save);
-    bool on = (a && a[0]=='1');
+    bool on = a ? (a[0]=='1') : (cmd[1]=='1');
     encoders_attach(on);
     encoders_enabled_global = on;
     // При выключении сбрасываем режимы доводки
@@ -849,13 +867,12 @@ void handle_line(char* line) {
   // На fw30 без потенциометров это запуск калибровки оптодатчиком и быстрый
   // ответ «калибровка начата/выполнена» (status=1), чтобы сервер не висел.
   if (strcasecmp(cmd,"zq")==0 || strcasecmp(cmd,"zc")==0) {
-    Wheel* tgt = nullptr;
-    char* a1 = strtok_r(nullptr," \t",&save);
-    char* id_s = a1;
-    if (a1) {
-      tgt = wheel_for(a1);
-      if (tgt) id_s = strtok_r(nullptr," \t",&save);
-    }
+    // Общий разбор выше («Команды с опциональным именем колеса») уже съел
+    // имя колеса в target и оставил id в arg1. Повторный strtok_r здесь
+    // возвращал NULL — токены были израсходованы, id всегда оказывался 0 и
+    // условие id > 0 не выполнялось: сервер ждал @Z-ACK, которого не было.
+    Wheel* tgt = target;
+    char* id_s = arg1;
     long id = id_s ? atol(id_s) : 0;
     if (id > 0 && id < 2147483647L) {
       Wheel* list[2]; uint8_t n = 0;
@@ -918,7 +935,7 @@ void handle_line(char* line) {
   }
 }
 
-void exec_local(Wheel& wh, const char* cmd, char* args) {
+void exec_local(Wheel& wh, const char* cmd, const char* args) {
   if (strcasecmp(cmd,"w")==0) {
     if (!args || !*args) return;
     if (strcasecmp(args,"zero")==0) { set_zero_here(wh); wnote(wh, "ноль задан"); return; }

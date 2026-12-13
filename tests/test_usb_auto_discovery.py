@@ -453,12 +453,12 @@ def test_duplicate_identity_latches_and_stops_every_verified_wheel(boards, usb_c
     assert wait_for(lambda: len(source.modules) == 4 and source.serial_ready.is_set())
     paths.append(extra["FL"])
     assert wait_for(lambda: bool(source.identity_fault), 5)
-    assert "FL" in source.identity_fault and "Две платы" in source.identity_fault
+    assert "FL" in source.identity_fault and "Два порта" in source.identity_fault
     assert not source.serial_ready.is_set() and not source.frames
     snap = source.read()
     assert snap["masterPort"]["modules"] == {}
     assert all(m["port"] is None for m in snap["motors"])
-    assert "Две платы" in snap["masterPort"]["error"]
+    assert "Два порта" in snap["masterPort"]["error"]
     assert source.drive_servo(20)["reason"] == "serial_unavailable"
     assert wait_for(lambda: {path for path, cmd, _ in writes if cmd == b"s q\nb\n"} >= set(paths), 5)
     original_error = source.identity_fault
@@ -1700,7 +1700,7 @@ def test_pot_angle_and_hold_with_four_calibrated_firmwares(boards, usb_context, 
     assert wait_for(lambda: all(m["calibrating"] for m in motors().values()), 5)
     assert wait_for(lambda: all(m["pot"] and not m["calibrating"] and not m["moving"]
                                 for m in motors().values()), 20), motors()
-    assert all(m["angleSource"] == "pot" and abs(m["potAngle"]) < 1 for m in motors().values()), motors()
+    assert all(m["angleSource"] == "enc" and abs(m["potAngle"]) < 1 for m in motors().values()), motors()
 
     set_external("FL", -6)
     set_external("FR", 8)  # reversed wiring still reports the physical sign
@@ -1711,7 +1711,7 @@ def test_pot_angle_and_hold_with_four_calibrated_firmwares(boards, usb_context, 
     assert all(abs(data[mid]["angle"]) < .1 for mid in MODULES), data  # no steps generated
     assert data["FR"]["displayAngle"] == data["FR"]["potAngle"]
     blocked = source.set_pot_hold("on")
-    assert blocked["reason"] == "pot_hold_far" and blocked["modules"] == ["RL"]
+    assert blocked["reason"] == "enc_hold_far" and blocked["modules"] == ["RL"]
     assert not any(m["potHold"] for m in motors().values())
 
     set_external("RL", 20, connected=False)
@@ -1720,7 +1720,7 @@ def test_pot_angle_and_hold_with_four_calibrated_firmwares(boards, usb_context, 
     assert disconnected["potAngle"] is None and disconnected["angleSource"] == "steps"
     assert disconnected["displayAngle"] == disconnected["angle"]
     blocked = source.set_pot_hold("on")
-    assert blocked["reason"] == "pot_not_calibrated" and "RL" in blocked["modules"]
+    assert blocked["reason"] == "enc_not_calibrated" and "RL" in blocked["modules"]
     assert not any(m["potHold"] for m in motors().values())
 
     set_external("FL", 0)

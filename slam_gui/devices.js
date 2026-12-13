@@ -394,7 +394,7 @@
       }
     } else {
       card.wheelNote = element('p', 'remembered',
-        'Порт задаётся один раз в блоке «Колёсные модули · 4 порта»: плата сама сообщает роль.');
+        'Порт задаётся один раз в блоке «Колёсные модули · 2 порта»: плата сама сообщает роль.');
       body.appendChild(card.wheelNote);
     }
     if (role === 'lidar') {
@@ -431,14 +431,20 @@
   }
 
   /* ------------------------- блок назначения портов ------------------------ */
-  function buildWheelSlots() {
+  // Два порта колёсных модулей: передний (FL + FR) и задний (RL + RR).
+  let wheelSlotCount = 2;
+  function buildWheelSlots(count) {
     const holder = $('wheel-slots');
-    if (!holder || holder.children.length) return;
-    for (let index = 1; index <= 4; index += 1) {
+    if (!holder) return;
+    const want = count || wheelSlotCount;
+    if (holder.children.length === want) return;
+    wheelSlotCount = want;
+    holder.replaceChildren();
+    for (let index = 1; index <= want; index += 1) {
       const label = element('label', 'wheel-slot');
       label.htmlFor = 'wheel-slot-' + index;
       label.appendChild(element('span', 'wheel-slot-title', 'Порт ' + index));
-      const pick = buildPicker('wheel-pick-' + index, 'колесо ' + index, value => {
+      const pick = buildPicker('wheel-pick-' + index, 'модуль ' + index, value => {
         const input = $('wheel-slot-' + index);
         if (!input) return;
         input.value = value;
@@ -463,7 +469,7 @@
 
   function wheelSlotValues() {
     const out = [];
-    for (let index = 1; index <= 4; index += 1) {
+    for (let index = 1; index <= wheelSlotCount; index += 1) {
       const input = $('wheel-slot-' + index);
       out.push(input ? input.value.trim() : '');
     }
@@ -474,7 +480,7 @@
   // 8080 он может быть недоступен, а порты из /api/devices уже известны.
   function renderWheelOptions() {
     const options = optionsFor('wheels');
-    for (let index = 1; index <= 4; index += 1) {
+    for (let index = 1; index <= wheelSlotCount; index += 1) {
       fillPicker($('wheel-pick-' + index), options, 'serial');
     }
     renderFound();
@@ -482,9 +488,9 @@
 
   function renderWheelSlots(data) {
     const wheels = (data && data.wheels) || {};
-    const slots = Array.isArray(wheels.slots) ? wheels.slots : ['', '', '', ''];
-    buildWheelSlots();
-    for (let index = 1; index <= 4; index += 1) {
+    const slots = Array.isArray(wheels.slots) ? wheels.slots : ['', ''];
+    buildWheelSlots(slots.length);
+    for (let index = 1; index <= wheelSlotCount; index += 1) {
       const input = $('wheel-slot-' + index);
       if (!input) continue;
       if (document.activeElement !== input && input.dataset.dirty !== '1') {
@@ -495,8 +501,8 @@
     const assigned = slots.filter(Boolean).length;
     const state = $('wheel-slots-state');
     if (state) {
-      state.textContent = assigned ? assigned + ' / 4 назначено' : 'не назначены';
-      state.dataset.tone = assigned === 4 ? 'good' : assigned ? 'warn' : 'dim';
+      state.textContent = assigned ? assigned + ' / ' + slots.length + ' назначено' : 'не назначены';
+      state.dataset.tone = assigned === slots.length ? 'good' : assigned ? 'warn' : 'dim';
     }
     const map = $('wheel-slots-map');
     if (map) {
@@ -505,7 +511,7 @@
         id + ' · ' + (resolved[id] || 'не опознано'));
       map.textContent = 'Опознание по телеметрии: ' + parts.join(' · ') +
         (wheels.error ? ' · ошибка: ' + wheels.error : '') +
-        (wheels.ready ? ' · все четыре на связи' : ' · движение заблокировано до полного опознания');
+        (wheels.ready ? ' · оба модуля на связи' : ' · движение заблокировано до полного опознания');
     }
   }
 
@@ -578,7 +584,7 @@
       try {
         const result = await post('/api/devices/ports', {role: 'wheels', ports});
         message.textContent = result.message || 'Порты колёс сохранены.';
-        for (let index = 1; index <= 4; index += 1) {
+        for (let index = 1; index <= wheelSlotCount; index += 1) {
           const input = $('wheel-slot-' + index);
           if (input) delete input.dataset.dirty;
         }
@@ -593,12 +599,12 @@
     }
     if (save) save.addEventListener('click', () => { void commit(wheelSlotValues()); });
     if (clear) clear.addEventListener('click', () => {
-      if (!window.confirm('Очистить все четыре порта колёс? Движение будет заблокировано.')) return;
-      for (let index = 1; index <= 4; index += 1) {
+      if (!window.confirm('Очистить оба порта колёсных модулей? Движение будет заблокировано.')) return;
+      for (let index = 1; index <= wheelSlotCount; index += 1) {
         const input = $('wheel-slot-' + index);
         if (input) { input.value = ''; delete input.dataset.dirty; }
       }
-      void commit(['', '', '', '']);
+      void commit(wheelSlotValues().map(() => ''));
     });
   }
 
@@ -693,7 +699,7 @@
       const excluded = Array.isArray(discovery.excluded) ? discovery.excluded : [];
       const manualPorts = Array.isArray(discovery.manualPorts) ? discovery.manualPorts : [];
       $('discovery-status').textContent = 'Автопоиск отключён · назначено портов колёс: ' +
-        manualPorts.length + '/4 · опознано телеметрией: ' + (discovery.candidates || []).length + '/4' +
+        manualPorts.length + '/2 · опознано телеметрией: ' + (discovery.candidates || []).length + '/2' +
         (unknown.length ? ' · не опознаны: ' + unknown.join(', ') : '') +
         (excluded.length ? ' · исключены: ' + excluded.join(', ') : '') +
         (discovery.error ? ' · ' + discovery.error : '') + '. Это не разрешение на движение.';
