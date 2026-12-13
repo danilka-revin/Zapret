@@ -59,8 +59,8 @@ def ports_payload(*, serial=None, extra_roles=None):
              for role in PORT_ROLES}
     return {
         "ok": True, "manual": True, "roles": roles,
-        "wheels": {"envKey": "RC_WHEEL_PORTS", "slots": ["/dev/ttyUSB0", "", "", ""],
-                   "titles": ["Переднее левое", "Переднее правое", "Заднее левое", "Заднее правое"],
+        "wheels": {"envKey": "RC_WHEEL_PORTS", "slots": ["/dev/ttyUSB0", ""],
+                   "titles": ["Передний модуль (FL + FR)", "Задний модуль (RL + RR)"],
                    "resolved": {}, "ready": False, "candidates": [], "error": None},
         "options": {"serial": SERIAL if serial is None else serial,
                     "video": VIDEO, "usb": USB},

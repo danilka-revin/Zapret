@@ -259,8 +259,8 @@ syncEstopFromBoard();
 function homeModules() {
   state.modules.forEach((m) => { m.steer = 0; m.homed = true; });
   renderModules();
-  toast("Хоминг отправлен на 4 модуля");
-  log("ok", "homing command → UART ×4");
+  toast("Хоминг отправлен на 2 модуля");
+  log("ok", "homing command → UART ×2");
 }
 document.getElementById("btn-home").addEventListener("click", homeModules);
 document.getElementById("btn-recenter").addEventListener("click", () => {

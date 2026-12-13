@@ -87,7 +87,7 @@ try {
       }
       for (const card of document.querySelectorAll('.card')) {
         if (card.scrollWidth > card.clientWidth + 1) issues.push('card clipped: ' + card.dataset.role);
-        // У колёс нет своей формы: четыре порта назначаются общим блоком выше.
+        // У колёс нет своей формы: два порта модулей назначаются общим блоком выше.
         const rowNode = card.querySelector('.hint-row');
         if (!rowNode) continue;
         const row = rowNode.getBoundingClientRect();

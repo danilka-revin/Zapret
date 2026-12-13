@@ -97,7 +97,7 @@ def source_without_threads():
 def test_same_firmware_name_can_be_manually_assigned_and_commanded():
     src = source_without_threads()
     for name, path in src.module_ports.items():
-        link = SimpleNamespace(path=path, module=None, commands=queue.Queue())
+        link = SimpleNamespace(path=path, module=None, modules=set(), commands=queue.Queue())
         src.links[path] = link
         src._link_line(link, '@TLM mod=FL deg=12 tgt=0 cal=1')
         assert link.module == name
@@ -123,7 +123,7 @@ def test_same_firmware_name_can_be_manually_assigned_and_commanded():
 
 def test_unidentified_ports_still_never_receive_commands():
     src = source_without_threads()
-    link = SimpleNamespace(path='/dev/right', module=None, commands=queue.Queue())
+    link = SimpleNamespace(path='/dev/right', module=None, modules=set(), commands=queue.Queue())
     src.links[link.path] = link
     src._link_line(link, 'garbage')
     src.commands.put(b'w FR 20\n')
@@ -134,7 +134,7 @@ def test_unidentified_ports_still_never_receive_commands():
 
 def test_auto_port_cannot_take_manually_reserved_role():
     src = source_without_threads()
-    link = SimpleNamespace(path='/dev/other', module=None)
+    link = SimpleNamespace(path='/dev/other', module=None, modules=set())
     src._link_line(link, '@TLM mod=FR deg=0')
     assert link.module is None
     assert not src.frames
@@ -231,7 +231,7 @@ def test_wheel_ui_is_status_only(kiosk_client):
     page = kiosk_client.get('/kiosk').text
     assert 'data.settings' in script and 'data.ready' in script
     assert 'wheel-ports-save' not in page and 'new Option(' not in script
-    assert 'fw22' in page
+    assert 'fw30' in page
 
 
 def test_duplicate_assignments_fail_before_opening_serial(monkeypatch):

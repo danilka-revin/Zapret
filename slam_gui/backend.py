@@ -20,8 +20,9 @@ backend.py — сервер борта BULKA_v1: отдаёт экраны и д
     --source none     робот не подключён: все значения пустые (null), без демо;
     --source serial   реальные модули: кадры телеметрии 16 Б по /dev/ttyUSB*
                       (протокол: docs/SERIAL_PROTOCOL.md, CRC16/Modbus);
-    --source master   четыре колеса по одному USB каждое: @TLM/@ID опознают
-                      какое колесо на каком порту, поворот адресный (w FL 12.5);
+    --source master   два моторных модуля (по 2 колеса), по одному USB на
+                      модуль: @TLM/@ID опознают, какое колесо на каком порту,
+                      поворот адресный (w FL 12.5);
     --source ros      ROS 2 (rclpy): /modules/state, /battery, /cargo/lock.
 
 Замок: PIN-код хранится как SHA-256(salt + pin) в gui/state/lock.json,
@@ -400,13 +401,15 @@ def parse_fast_wheel_line(line, module=None):
         "fullZeroFault": bool(status & 0x4000) if firmware >= 23 else None,
         # Новые имена полей (энкодер вместо потенциометра (совместимость)):
         "enc": enc_ready, "encMode": enc_on,
-        "encAngle": _sensor_angle(enc_c, firmware, enc_ready and enc_on
+        "encAngle": _sensor_angle(enc_c, firmware,
+                                  zeroed and enc_ready and enc_on
                                   and not bool(status & 0x4000),
                                   bool(status & 0x04)),
         "encHold": enc_h,
         # Синонимы для UI, ещё не переведённого на enc*:
         "pot": enc_ready, "potMode": enc_on,
-        "potAngle": _sensor_angle(enc_c, firmware, enc_ready and enc_on
+        "potAngle": _sensor_angle(enc_c, firmware,
+                                  zeroed and enc_ready and enc_on
                                   and not bool(status & 0x4000),
                                   bool(status & 0x04)),
         "potHold": enc_h,
@@ -682,6 +685,8 @@ class _WheelLink:
         self.module = None               # первое опознанное колесо (совместимость)
         self.modules = set()             # все колёса на этом порту
         self.dual_firmware = False       # признак двухканальной прошивки fw30+
+        #: Уже отправляли «e1» (включить прерывания KY-040) на этом порту.
+        self.encoders_attached = False
         self.legacy_wheel = False        # wheel protocol without a checked role
         self.commands = queue.Queue(maxsize=16)
         # One dedicated writer waits on this queue while the reader blocks on
@@ -850,6 +855,7 @@ class MasterSource:
         self._bms_results = {}           # real path → (fingerprint, BMS=True / lidar=False)
         self._manual_lidar_probes = set()  # one-shot, operator-confirmed LDS start
         self.identity_fault = ""         # latched until restart after a conflict
+        self._duplicate_links = set()    # порты, объявившие чужую роль колеса
         self._discovery_stops = 0       # prevent re-enabling while STOP is being queued
         #: Пока True, порты не открываются. Нужно только для ручной прошивки
         #: утилитой (`scripts/flash_firmware.sh`): avrdude не может открыть порт,
@@ -1095,12 +1101,16 @@ class MasterSource:
                 # на двойном порту разбирает само, чужое игнорирует.
                 wcmd = ("w %s %.1f\n" % (module, angle)) if angle is not None else ""
                 command = wcmd + ("zq %s %d\n" % (module, request_id))
+                # На одноканальном порту колонка снимается и `zq <id>` получает
+                # числовой аргумент — иначе прошивка игнорирует строку.
+                wire = b"".join(self._command_for_link(part.encode("ascii"), link)
+                                for part in command.splitlines(True))
                 try:
                     # Set the ID while the state lock is held, before the
                     # writer can cause an ACK to be parsed by the reader.
                     self._full_zero_request_id = request_id
                     self._full_zero_acks = {}
-                    link.commands.put_nowait(command.encode("ascii"))
+                    link.commands.put_nowait(wire)
                 except queue.Full:
                     return {"ok": False, "reason": "command_queue_full"}
         return {"ok": True, "id": request_id}
@@ -1553,7 +1563,7 @@ class MasterSource:
         Предел задан прошивкой (``DRIVE_MAX_PERCENT``) и приходит в ``@TLM``
         полем ``dmax=``. Платы останавливают мотор по своему пределу, поэтому
         сервер не обещает экрану больше, чем подтвердила самая осторожная из
-        четырёх. Пока платы молчат, действует константа.
+        четырёх колёс. Пока платы молчат, действует константа.
         """
         now = time.time() if now is None else now
         with self.lock:
@@ -2190,8 +2200,10 @@ class MasterSource:
             for module in MODULE_TITLES:
                 # Адресуем команду конкретному колесу в порт: на двойном модуле fw30+
                 # один порт сидит на оба колеса — прошивка сама разберётся по имени.
+                # На старых одноканальных прошивках имя снимает _command_for_link.
                 command = ("j %s %d %d %d %s\n" % (module, brake_id, sequence, wheel_percents[module],
                                                     _wire_steer_angle(angles[module]))).encode("ascii")
+                command = self._command_for_link(command, links[module])
                 try:
                     links[module].commands.put_nowait(_ExpiringCommand(command, deadline))
                 except queue.Full:
@@ -2287,19 +2299,25 @@ class MasterSource:
         (fw22-29) в порту одно колесо и лишнее имя ломает парсер
         (``strcmp_P("w")`` не совпадёт с ``"FL"``) — снимаем его.
         """
-        if link.dual_firmware:
+        if getattr(link, "dual_firmware", False):
             return command
         try:
             text = bytes(command).decode("ascii")
         except (UnicodeDecodeError, AttributeError):
             return command
+        # Режим/удержание датчика: fw30 говорит `em`/`eh`, старые
+        # одноканальные прошивки (fw22-29) — `pm`/`ph`. Переводим на лету,
+        # иначе одноканальное колесо молча игнорирует команду.
+        head, _, args = text.partition(" ")
+        if head in {"em", "eh"} and args.strip() in {"0", "1"}:
+            return ("%s %s\n" % ({"em": "pm", "eh": "ph"}[head], args.strip())).encode("ascii")
         # Адресные команды: <cmd> <COL> <args...> → <cmd> <args...>
         first_space = text.find(" ")
         if first_space <= 0:
             return command
         head = text[:first_space]
         tail = text[first_space + 1:]
-        if head in {"w", "t", "u", "j", "zq"}:
+        if head in {"w", "t", "u", "j", "v", "b", "zq"}:
             col_end = tail.find(" ")
             if col_end < 0:
                 # "<cmd> <COL>\n" — без аргументов; превращаем в "<cmd>\n".
@@ -2439,7 +2457,8 @@ class MasterSource:
             with self._commands_lock:
                 self._discard_pending_commands()
                 with self.lock:
-                    links = [link for link in self.links.values() if link.module]
+                    links = [link for link in self.links.values()
+                             if link.module or link in getattr(self, "_duplicate_links", ())]
                     self.drive_percent = 0
                     self.drive_modules = {}
                     self.servo_commands = {}
@@ -2810,16 +2829,38 @@ class MasterSource:
                             duplicate = other.path; break
                     if duplicate:
                         fault = "Два порта сообщают %s: %s и %s" % (module, duplicate, link.path)
+                        # Опознаём лишний порт только для STOP: в
+                        # _modules_to_links он не попадает, чтобы не перехватить
+                        # маршрутизацию у настоящего владельца роли.
+                        self._duplicate_links.add(link)
                 if not fault:
+                    # Сравниваем с ПРЕДЫДУЩИМ кадром до подмены: иначе
+                    # old_frame — это сам новый кадр и переход fault 0→1
+                    # никогда не детектируется.
+                    old_frame = self.frames.get(module)
                     link.dual_firmware = is_dual
+                    if is_dual and not getattr(link, "encoders_attached", False):
+                        # fw30 держит прерывания KY-040 выключенными до «e1»:
+                        # без этого em/eh отвечают «Сначала e1» и «Режим
+                        # энкодера» из UI никогда не включается. Шлём один раз
+                        # на открытие порта — повторный e1 обнулил бы
+                        # enc_calibrated вместе с уже найденным нулём.
+                        link.encoders_attached = True
+                        try:
+                            link.commands.put_nowait(b"e1\n")
+                        except queue.Full:
+                            pass
                     link.modules.add(module)
                     if link.module is None:
                         link.module = module  # совместимость со старым кодом
                     self.modules[module] = link.path
-                    self.frames[module] = (frame, time.time())
+                    # При уже зафиксированной ошибке идентичности кадр не
+                    # сохраняем: иначе лишний порт «подтверждает» дубликат и
+                    # проверка ниже перестаёт срабатывать.
+                    if not getattr(self, "identity_fault", False):
+                        self.frames[module] = (frame, time.time())
                     if self.port is None:
                         self.port = link.path
-                    old_frame = self.frames.get(module)
                     memory_fault_started = (frame.get("fullZeroFault") is True and
                                             (not old_frame or old_frame[0].get("fullZeroFault") is not True))
             if fault:
@@ -2855,7 +2896,7 @@ class MasterSource:
                 self._note_status("error", "Не удалось запустить запись журнала ошибки памяти; "
                                   "блокировка пока только в памяти процесса")
         self._refresh_auto_readiness()
-        if fresh:
+        if fresh_module:
             self._note_status("ok", "автопоиск: %s · колесо %s · fw%d" % (link.path, module, frame["firmware"]))
         return True
 
@@ -3091,12 +3132,15 @@ class MasterSource:
             # Ждём, пока порт не будет опознан: либо как legacy-колесо, либо
             # получив @F/@TLM от fw22- (module), либо от fw30+ (modules).
             while not self._stop and not link.legacy_wheel and time.monotonic() < deadline:
-                if link.module or link.modules:
+                # Дубликат роли опознан сразу: ждать PROBE_S незачем, порт
+                # всё равно закроется после STOP.
+                if link.module or link.modules or link in getattr(self, "_duplicate_links", ()):
                     break
                 raw = self._read_link_chunk(dev)
                 if raw:
                     self._link_bytes(link, raw)
-            if link.module is None and not link.modules and not link.legacy_wheel:
+            if (link.module is None and not link.modules and not link.legacy_wheel
+                    and link not in getattr(self, "_duplicate_links", ())):
                 detected_lidar = False
                 if self.auto_discovery and self.passive_lidar_probe is not None and not self._stop:
                     try:
@@ -3117,7 +3161,8 @@ class MasterSource:
             identified = True
             # A legacy wheel is held and tagged to protect it from other USB
             # probes, but has no usable position and never gets a writer.
-            if link.module is not None or link.modules:
+            if (link.module is not None or link.modules
+                    or link in getattr(self, "_duplicate_links", ())):
                 writer = threading.Thread(target=self._link_writer, args=(link, dev), daemon=True)
                 writer.start()
             # Отметка «здесь колесо»: лидар такой порт не перебирает — его

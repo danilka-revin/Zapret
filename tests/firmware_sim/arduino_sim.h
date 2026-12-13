@@ -111,6 +111,33 @@ class SimSerial {
     for (char ch : line) input.push_back((uint8_t)ch);
     input.push_back('\n');
   }
+
+  // Arduino Print API: двойной модуль fw30 печатает приветствие и телеметрию
+  // через Serial.print/println, одноканальный скетч обходится Serial.write.
+  void append_signed(long long value) {
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%lld", value);
+    output += buf;
+  }
+  void append_unsigned(unsigned long long value) {
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%llu", value);
+    output += buf;
+  }
+  void print(const char* text) { if (text) output += text; }
+  void print(char ch) { output.push_back(ch); }
+  void print(unsigned char value) { append_unsigned(value); }
+  void print(int value) { append_signed(value); }
+  void print(unsigned int value) { append_unsigned(value); }
+  void print(long value) { append_signed(value); }
+  void print(unsigned long value) { append_unsigned(value); }
+  void print(double value, int digits = 2) {
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%.*f", digits, value);
+    output += buf;
+  }
+  void println() { output += "\r\n"; }
+  template <typename T> void println(T value) { print(value); println(); }
 };
 
 struct Board {
@@ -374,3 +401,22 @@ inline void delayMicroseconds(unsigned int us) { sim::advance(us); }
 inline void delay(unsigned long ms) { sim::advance((int64_t)ms * 1000); }
 inline void noInterrupts() {}
 inline void interrupts() {}
+
+// Arduino helpers, которых требует двухканальный скетч fw30.
+template <typename T>
+inline T constrain(T value, T low, T high) {
+  return value < low ? low : (value > high ? high : value);
+}
+inline long map(long value, long in_min, long in_max, long out_min, long out_max) {
+  const long in_range = in_max - in_min;
+  if (in_range == 0) return out_min;
+  return (value - in_min) * (out_max - out_min) / in_range + out_min;
+}
+// Заглушка avr-libc dtostrf: ширину 1 при precision 2 шаблон не заполняет,
+// поэтому %*.*f даёт тот же результат, что и Arduino.
+inline char* dtostrf(double value, signed char width, unsigned char precision, char* out) {
+  char buffer[64];
+  std::snprintf(buffer, sizeof(buffer), "%*.*f", (int)width, (int)precision, value);
+  std::strcpy(out, buffer);
+  return out;
+}

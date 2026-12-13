@@ -28,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 
-from flask import Blueprint, Response, jsonify, request, send_from_directory, session
+from flask import Blueprint, Response, current_app, jsonify, request, send_from_directory, session
 
 from robot_control import estop as estop_latch
 from robot_control import eventlog
@@ -1024,7 +1024,8 @@ def make_source(mode: str = "auto", ports=None, master_role: str = "owner", devi
                 wheel_ports=None):
     """Источник данных робота.
 
-    ``master``: четыре колеса по одному USB каждое (см. firmware/motor_wheel).
+    ``master``: два моторных модуля по 2 колеса, по одному USB на модуль
+    (см. firmware/motor_dual_module).
     Порты определяются по проверенной идентичности fw22, а не по номерам USB.
     Порты открывает только владелец (``master_role="owner"`` — бортовой экран);
     пульт (``"peer"``) читает телеметрию с экрана и порты не трогает.
@@ -1054,7 +1055,7 @@ def make_source(mode: str = "auto", ports=None, master_role: str = "owner", devi
         from .lidar import publish_usb_scan, passive_lidar_probe
         from .device_ports import wheel_ports as manual_wheel_ports
 
-        # Автопоиск портов отключён. Открываются только четыре порта, которые
+        # Автопоиск портов отключён. Открываются только два порта, которые
         # оператор назначил на странице «Устройства» (RC_WHEEL_PORTS). Роль
         # FL/FR/RL/RR доказывает сама плата в CRC-телеметрии fw22+, поэтому
         # порядок портов в списке не важен. Пока список пуст, колёс нет:
@@ -1214,6 +1215,48 @@ def start_lidar(*, testing: bool = False, port: int | None = None, force: bool =
     return manager
 
 
+#: Файлы slam_gui/, которые никогда не отдаём в браузер: исходники Python
+#: и служебная метка версии. Их существование не делает путь «страницей».
+PRIVATE_SUFFIXES = (".py", ".pyc", ".pyo")
+PRIVATE_NAMES = frozenset({"UPSTREAM_COMMIT.txt"})
+
+
+def is_private_asset(safe_name: str) -> bool:
+    return safe_name in PRIVATE_NAMES or safe_name.endswith(PRIVATE_SUFFIXES)
+
+
+def catch_all_status(app, path: str, method: str):
+    """404/405 для путей, до которых доехал только catch-all.
+
+    Ниже объявлен ``GET /<path:name>``: без этой проверки он отвечает 404 на
+    POST к несуществующему API (Flask видит «путь есть, метода нет»), 405 на
+    GET к API, у которого есть только POST, и 200 на случайный ``*.py``.
+    Маршруты считаем заново, без catch-all: пути нет вовсе — 404, путь есть с
+    другим методом — 405, подходящий маршрут есть — не вмешиваемся (None).
+    """
+    from werkzeug.exceptions import MethodNotAllowed, NotFound
+    from werkzeug.routing import Map, RequestRedirect, Rule
+
+    routing = Map()
+    for rule in app.url_map.iter_rules():
+        if rule.rule == "/<path:name>":
+            continue
+        routing.add(Rule(rule.rule, endpoint=rule.endpoint,
+                         methods=sorted(rule.methods or ()),
+                         strict_slashes=rule.strict_slashes))
+    try:
+        routing.bind("localhost").match(path, method)
+    except MethodNotAllowed:
+        return 405
+    except NotFound:
+        return 404
+    except RequestRedirect:
+        return None
+    except Exception:  # noqa: BLE001 — чужие маршруты не должны ломать отдачу файлов
+        return None
+    return None
+
+
 def create_blueprint(state, guard=None, *, csrf_header_ok=None,
                      csrf_token_provider=None) -> Blueprint:
     """Маршруты интерфейса BULKA_v1.
@@ -1369,17 +1412,32 @@ def create_blueprint(state, guard=None, *, csrf_header_ok=None,
     # Статические файлы интерфейса (JS/CSS/изображения) — всё лежит в slam_gui/,
     # отдаём их напрямую с no-store, чтобы после обновления не оставалась старая
     # версия скриптов/стилей из кэша браузера.
-    @bp.get("/<path:name>")
-    @guard
+    _send_guarded = guard(lambda name: _send(name))
+
+    @bp.route("/<path:name>", methods=["GET", "HEAD", "OPTIONS",
+                                       "POST", "PUT", "PATCH", "DELETE"])
     def static_file(name: str):
         # Защита от обхода пути: не даём вылезти из каталога slam_gui наверх
         safe_name = os.path.normpath(name).lstrip("/\\")
         if safe_name.startswith("..") or os.path.isabs(safe_name):
             return jsonify(ok=False, error="недопустимый путь"), 400
+        if is_private_asset(safe_name):
+            return jsonify(ok=False, error="файл не найден"), 404
         target = GUI_DIR / safe_name
         if not target.is_file():
-            return jsonify(ok=False, error="файл не найден"), 404
-        return _send(safe_name)
+            status = catch_all_status(current_app, request.path, request.method)
+            if status is None:
+                status = 405 if request.method != "GET" else 404
+            if request.path.startswith("/api/"):
+                # Тот же контракт, что у errorhandler(404) основного приложения.
+                return jsonify(error="method_not_allowed" if status == 405
+                               else "not_found"), status
+            return jsonify(ok=False,
+                           error="method_not_allowed" if status == 405 else "файл не найден"), status
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            return jsonify(ok=False, error="method_not_allowed"), 405
+        # Авторизация — только когда путь действительно существует.
+        return _send_guarded(safe_name)
 
     @bp.get("/scan")
     @guard

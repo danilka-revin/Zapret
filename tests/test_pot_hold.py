@@ -145,33 +145,33 @@ def test_set_pot_hold_requires_fresh_calibrated_idle_boards():
     assert src.set_pot_hold("off", now=100.2)["reason"] == "firmware_update_required"
     # Без режима с потенциометром включить нельзя, выключить — можно.
     src.feed(_frame("RR", pm="0"), now=100.0)
-    assert src.set_pot_hold("on", now=100.2)["reason"] == "pot_mode_off"
+    assert src.set_pot_hold("on", now=100.2)["reason"] == "enc_mode_off"
     assert src.set_pot_hold("off", now=100.2)["ok"] is True
-    assert src.commands.get_nowait() == b"ph 0\n"
+    assert src.commands.get_nowait() == b"eh 0\n"
     # Не откалиброван датчик (никогда не было q) — включать нечего.
     src.feed(_frame("RR", pot="0"), now=100.0)
-    assert src.set_pot_hold("on", now=100.2)["reason"] == "pot_not_calibrated"
+    assert src.set_pot_hold("on", now=100.2)["reason"] == "enc_not_calibrated"
     src.feed(_frame("RR"), now=100.0)
     result = src.set_pot_hold("on", now=100.2)
     assert result["ok"] is True and result["potHold"] is True
-    assert src.commands.get_nowait() == b"ph 1\n"
+    assert src.commands.get_nowait() == b"eh 1\n"
     # Движение и тяга запрещают включение, но не выключение: снять удержание
     # оператор должен мочь и в тот момент, когда колесо само подтягивает угол.
     src.feed(_frame("FR", moving="1"), now=100.0)
     assert src.set_pot_hold("on", now=100.2)["reason"] == "module_busy"
     assert src.set_pot_hold("off", now=100.2)["ok"] is True
-    assert src.commands.get_nowait() == b"ph 0\n"
+    assert src.commands.get_nowait() == b"eh 0\n"
     src.feed(_frame("FR"), now=100.0)
     src.drive_percent = 8
     assert src.set_pot_hold("on", now=100.2)["reason"] == "module_busy"
     assert src.set_pot_hold("off", now=100.2)["ok"] is True
-    assert src.commands.get_nowait() == b"ph 0\n"
+    assert src.commands.get_nowait() == b"eh 0\n"
     src.drive_percent = 0
     # Выключение не требует и калибровки: иначе после сброса pm удержание
     # осталось бы включённым без способа его снять.
     src.feed(_frame("FR", pot="0", pm="0"), now=100.0)
     assert src.set_pot_hold("off", now=100.2)["ok"] is True
-    assert src.commands.get_nowait() == b"ph 0\n"
+    assert src.commands.get_nowait() == b"eh 0\n"
     src.feed(_frame("FR"), now=100.0)
     assert src.set_pot_hold("calibrate", now=100.2)["reason"] == "invalid_action"
     # Устаревшая телеметрия — снова офлайн.
@@ -310,8 +310,8 @@ def test_switch_renders_state_from_telemetry(tmp_path):
 @pytest.mark.parametrize("step,status_part", [
     ({"motors": _motors(online=False)}, "связь со всеми"),
     ({"motors": _motors(potHold=None)}, "прошивка fw24"),
-    ({"motors": _motors(pot=False)}, "потенциометра"),
-    ({"motors": _motors(potMode=False)}, "потенциометра"),
+    ({"motors": _motors(pot=False)}, "энкодера"),
+    ({"motors": _motors(potMode=False)}, "энкодера"),
     ({"motors": _motors(moving=True)}, "Идёт движение"),
 ])
 def test_switch_is_disabled_by_state(tmp_path, step, status_part):
@@ -463,10 +463,10 @@ def test_switch_does_not_send_when_confirmation_cancelled(tmp_path):
 
 def test_switch_shows_reason_from_server(tmp_path):
     report = run_screen(tmp_path, {
-        "responses": [{"status": 409, "json": {"ok": False, "reason": "pot_not_calibrated"}}],
+        "responses": [{"status": 409, "json": {"ok": False, "reason": "enc_not_calibrated"}}],
         "steps": [{"name": "click", "click": True}],
     })
-    assert "не откалибровано по потенциометру" in report["seen"][-1]["alert"]
+    assert "не откалибровано по энкодеру" in report["seen"][-1]["alert"]
 
 
 def test_screens_mount_the_switch():
@@ -476,9 +476,9 @@ def test_screens_mount_the_switch():
     assert "RCPotHold.render(document.querySelector('.rc-steering-toolbar')" in steering_js
     for page in ("robot.html", "index.html", "main.html"):
         html = (ROOT / "slam_gui" / page).read_text(encoding="utf-8")
-        assert '<script src="pot_hold.js"></script>' in html, page
+        assert '<script src="enc_hold.js"></script>' in html, page
     # Компонент не переключает состояние сам: только POST и ожидание телеметрии.
-    component = (ROOT / "slam_gui" / "pot_hold.js").read_text(encoding="utf-8")
+    component = (ROOT / "slam_gui" / "enc_hold.js").read_text(encoding="utf-8")
     assert "aria-checked" in component and "role', 'switch'" in component
     assert "Ждём подтверждения плат" in component
 
@@ -530,7 +530,7 @@ def test_partial_confirmation_names_refusing_board_and_off_is_available(tmp_path
 
 def test_server_reason_contains_the_specific_modules(tmp_path):
     report = run_screen(tmp_path, {
-        "responses": [{"status": 409, "json": {"ok": False, "reason": "pot_hold_far", "modules": ["RL"]}}],
+        "responses": [{"status": 409, "json": {"ok": False, "reason": "enc_hold_far", "modules": ["RL"]}}],
         "steps": [{"name": "click", "click": True}],
     })
     assert '15°' in report["seen"][-1]["alert"] and 'RL' in report["seen"][-1]["alert"]

@@ -713,9 +713,9 @@ def test_pot_mode_requires_all_boards_and_idle_telemetry():
     assert src.set_pot_mode('off', now=100.2)['reason'] == 'firmware_update_required'
     src.feed(line % 'RR', now=100)
     assert src.set_pot_mode('off', now=100.2)['ok']
-    assert src.commands.get_nowait() == b'pm 0\n'
+    assert src.commands.get_nowait() == b'em 0\n'
     assert src.set_pot_mode('on', now=100.2)['ok']
-    assert src.commands.get_nowait() == b'pm 1\n'
+    assert src.commands.get_nowait() == b'em 1\n'
     assert src.set_pot_mode('calibrate', now=100.2)['ok']
     assert src.commands.get_nowait() == b'q\n'
     src.feed((line % 'FR').replace('pm=1', 'pm=0'), now=100)

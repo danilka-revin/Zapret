@@ -355,37 +355,37 @@ FIRMWARE = Path(__file__).resolve().parent.parent / "firmware"
 
 def desktop_firmware(home: Path) -> tuple[Path, Path]:
     desktop = home / "Desktop"
-    return desktop / "motor_wheel.ino", desktop / "motor_wheel_FL.ino"
+    return desktop / "motor_dual_module.ino", desktop / "motor_dual_FRONT.ino"
 
 
 def test_sync_firmware_desktop_copies_wheel_template(fake_host):
     """На рабочем столе шаблон прошивки — байт в байт как в репозитории."""
     result = run("sync_firmware_desktop.sh")
     assert result.returncode == 0, result.stderr
-    template, fl = desktop_firmware(fake_host.root)
-    assert template.read_bytes() == (FIRMWARE / "motor_wheel" / "motor_wheel.ino").read_bytes()
-    assert "колесо" in result.stdout
+    template, front = desktop_firmware(fake_host.root)
+    assert template.read_bytes() == (FIRMWARE / "motor_dual_module" / "motor_dual_module.ino").read_bytes()
+    assert "двухканальный модуль" in result.stdout
 
 
 def test_sync_firmware_desktop_writes_firmware_per_wheel(fake_host):
-    """Четыре готовых прошивки: имя колеса вписано, перепутать платы нельзя.
+    """Две готовые прошивки: роль модуля вписана, перепутать платы нельзя.
 
-    Один и тот же motor_wheel.ino на всех четырёх платах — все называют себя
-    FL, и сервер честно видит четыре одинаковые прошивки. Поэтому рядом
-    кладутся motor_wheel_FL/FR/RL/RR.ino с вписанным MODULE_ID: каждая плата
-    получает прошивку СВОЕГО колеса.
+    Один и тот же motor_dual_module.ino на обоих модулях — оба называли бы
+    себя одинаково, и сервер увидел бы две одинаковые прошивки. Поэтому рядом
+    кладутся motor_dual_FRONT/REAR.ino с вписанным MODULE_TYPE: каждый модуль
+    получает прошивку СВОИХ двух колёс.
     """
     result = run("sync_firmware_desktop.sh")
     assert result.returncode == 0, result.stderr
     desktop = fake_host.root / "Desktop"
-    source = (FIRMWARE / "motor_wheel" / "motor_wheel.ino").read_text(encoding="utf-8")
-    for module in ("FL", "FR", "RL", "RR"):
-        text = (desktop / ("motor_wheel_%s.ino" % module)).read_text(encoding="utf-8")
-        assert '#define MODULE_ID "%s"' % module in text
+    source = (FIRMWARE / "motor_dual_module" / "motor_dual_module.ino").read_text(encoding="utf-8")
+    for mtype in ("FRONT", "REAR"):
+        text = (desktop / ("motor_dual_%s.ino" % mtype)).read_text(encoding="utf-8")
+        assert "#define MODULE_TYPE %s" % mtype in text
         # Всё остальное — байт в байт исходник из firmware/.
-        assert text == source.replace('#define MODULE_ID "FL"',
-                                      '#define MODULE_ID "%s"' % module)
-    assert "колесо FR" in result.stdout and "колесо RR" in result.stdout
+        assert text == source.replace("#define MODULE_TYPE FRONT",
+                                      "#define MODULE_TYPE %s" % mtype)
+    assert "Передний модуль" in result.stdout and "Задний модуль" in result.stdout
 
 
 def test_sync_firmware_desktop_copies_sensor_module(fake_host):
@@ -403,9 +403,9 @@ def test_sync_firmware_desktop_copies_sensor_module(fake_host):
     assert module.is_file(), "нет прошивки модуля датчиков на рабочем столе"
     assert module.read_bytes() == (FIRMWARE / "sensor_module" / "sensor_module.ino").read_bytes()
     assert "модуль датчиков" in result.stdout
-    # Колёса при этом на месте — ничего не потеряли.
-    for module_id in ("FL", "FR", "RL", "RR"):
-        assert (desktop / ("motor_wheel_%s.ino" % module_id)).is_file()
+    # Модули колёс при этом на месте — ничего не потеряли.
+    for mtype in ("FRONT", "REAR"):
+        assert (desktop / ("motor_dual_%s.ino" % mtype)).is_file()
 
 
 def test_sync_firmware_desktop_refreshes_sensor_module_only_when_changed(fake_host):
@@ -426,16 +426,17 @@ def test_sync_firmware_desktop_refreshes_sensor_module_only_when_changed(fake_ho
 def test_sync_firmware_desktop_refreshes_after_update_and_keeps_fresh(fake_host):
     """Новая версия прошивки заменяет копию; актуальная копия не переписывается."""
     assert run("sync_firmware_desktop.sh").returncode == 0
-    template, fl = desktop_firmware(fake_host.root)
+    template, front = desktop_firmware(fake_host.root)
     template_mtime = template.stat().st_mtime_ns
 
-    # «Обновилась версия»: копия колеса на рабочем столе теперь старая.
-    fl.write_text("// старая версия прошивки\n", encoding="utf-8")
+    # «Обновилась версия»: копия прошивки на рабочем столе теперь старая.
+    front.write_text("// старая версия прошивки\n", encoding="utf-8")
     result = run("sync_firmware_desktop.sh")
     assert result.returncode == 0, result.stderr
-    source = (FIRMWARE / "motor_wheel" / "motor_wheel.ino").read_text(encoding="utf-8")
-    # FL — имя по умолчанию: копия колеса байт в байт совпадает с шаблоном.
-    assert fl.read_bytes() == source.encode("utf-8")
+    source = (FIRMWARE / "motor_dual_module" / "motor_dual_module.ino").read_text(encoding="utf-8")
+    # FRONT — роль по умолчанию: копия байт в байт совпадает с шаблоном.
+    assert front.read_bytes() == source.replace('#define MODULE_TYPE "REAR"',
+                                                '#define MODULE_TYPE "FRONT"').encode("utf-8")
     # Шаблон не менялся — его файл не трогаем (даже время изменения то же).
     assert template.stat().st_mtime_ns == template_mtime
 
@@ -443,7 +444,7 @@ def test_sync_firmware_desktop_refreshes_after_update_and_keeps_fresh(fake_host)
 def test_sync_firmware_removes_stale_i2c_firmware(fake_host):
     """Старые прошивки «мастер + слейвы» с рабочего стола убираются, а не копятся.
 
-    После перехода на четыре USB-порта файлы motor_master/motor_node остались
+    После перехода на два USB-порта модулей файлы motor_master/motor_node остались
     бы на столе рядом с новыми и путали: их нельзя прошивать в колёса.
     """
     desktop = fake_host.root / "Desktop"
@@ -457,8 +458,8 @@ def test_sync_firmware_removes_stale_i2c_firmware(fake_host):
     assert not (desktop / "motor_node_RR.ino").exists()
     assert "убрана устаревшая прошивка" in result.stdout
     # Новые прошивки на месте.
-    assert (desktop / "motor_wheel.ino").is_file()
-    assert (desktop / "motor_wheel_RR.ino").is_file()
+    assert (desktop / "motor_dual_module.ino").is_file()
+    assert (desktop / "motor_dual_REAR.ino").is_file()
 
 
 def test_sync_firmware_finds_desktop_next_to_launcher(fake_host):
@@ -474,8 +475,8 @@ def test_sync_firmware_finds_desktop_next_to_launcher(fake_host):
 
     result = run("sync_firmware_desktop.sh")
     assert result.returncode == 0, result.stderr
-    assert (desktop / "motor_wheel.ino").is_file(), "прошивки должны лежать рядом с ярлыком"
-    assert (desktop / "motor_wheel_FL.ino").is_file()
+    assert (desktop / "motor_dual_module.ino").is_file(), "прошивки должны лежать рядом с ярлыком"
+    assert (desktop / "motor_dual_FRONT.ino").is_file()
     assert not (fake_host.root / "Desktop").exists(), "в ~/Desktop ничего класть не нужно"
 
 
@@ -494,8 +495,8 @@ def test_sync_firmware_never_writes_into_home(fake_host):
 
     result = run("sync_firmware_desktop.sh")
     assert result.returncode == 0, result.stderr
-    assert not (fake_host.root / "motor_wheel.ino").exists(), "$HOME — не рабочий стол"
-    assert (desktop / "motor_wheel.ino").is_file()
+    assert not (fake_host.root / "motor_dual_module.ino").exists(), "$HOME — не рабочий стол"
+    assert (desktop / "motor_dual_module.ino").is_file()
 
 
 def test_desktop_launch_syncs_firmware(fake_host):

@@ -64,7 +64,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   const host = parent.children[0];
   const {select, button, status, alert} = host;
   assert.equal(host.className, 'calibration-card pot-mode');
-  assert.match(host.markup, /aria-label="Режим потенциометра"/);
+  assert.match(host.markup, /aria-label="Режим энкодера"/);
   assert.equal(select.value, 'on');
   assert.equal(select.disabled, false);
   assert.equal(button.disabled, false);
@@ -113,7 +113,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(select.value, 'off');
   assert.equal(select.disabled, false);
   assert.equal(button.disabled, true);
-  assert.match(status.textContent, /Подтверждено: без потенциометра/);
+  assert.match(status.textContent, /Подтверждено: без энкодера/);
 
   // Calibration is possible only with homed wheels and an explicit warning.
   render(state());

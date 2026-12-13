@@ -246,9 +246,9 @@ def test_update_syncs_wheel_firmware_to_desktop(tmp_path, monkeypatch):
     (seed / "scripts").mkdir()
     (seed / "scripts" / "sync_firmware_desktop.sh").write_text(
         sync_src.read_text(encoding="utf-8"), encoding="utf-8")
-    (seed / "firmware" / "motor_wheel").mkdir(parents=True)
-    (seed / "firmware" / "motor_wheel" / "motor_wheel.ino").write_text(
-        '#define MODULE_ID "FL"  // шаблон\n// тело прошивки\n', encoding="utf-8")
+    (seed / "firmware" / "motor_dual_module").mkdir(parents=True)
+    (seed / "firmware" / "motor_dual_module" / "motor_dual_module.ino").write_text(
+        '#define MODULE_TYPE "FRONT"  // шаблон\n// тело прошивки\n', encoding="utf-8")
     git(seed, "add", "scripts", "firmware")
     git(seed, "commit", "-m", "firmware sync")
     git(seed, "push", "origin", "main")
@@ -261,10 +261,10 @@ def test_update_syncs_wheel_firmware_to_desktop(tmp_path, monkeypatch):
     assert state["status"] == "done", state.get("error")
 
     desktop = home / "Desktop"
-    assert (desktop / "motor_wheel.ino").read_text(encoding="utf-8").startswith("#define MODULE_ID")
-    fl = (desktop / "motor_wheel_FL.ino").read_text(encoding="utf-8")
-    assert '#define MODULE_ID "FL"' in fl
-    assert "motor_wheel_FR.ino" in [p.name for p in desktop.iterdir()]
+    assert (desktop / "motor_dual_module.ino").read_text(encoding="utf-8").startswith("#define MODULE_TYPE")
+    front = (desktop / "motor_dual_FRONT.ino").read_text(encoding="utf-8")
+    assert "#define MODULE_TYPE FRONT" in front
+    assert "motor_dual_REAR.ino" in [p.name for p in desktop.iterdir()]
     assert any("[firmware]" in line for line in state.get("output", []))
     # Прошивки плат в программе нет: заявка не создаётся, обновление только
     # напоминает прошить платы вручную из Arduino IDE.

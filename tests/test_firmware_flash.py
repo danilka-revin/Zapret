@@ -525,6 +525,6 @@ def test_probe_writes_a_single_machine_readable_line(tmp_path, monkeypatch, caps
 def test_desktop_copies_are_still_made():
     """Автопрошивка не заменяет копии на рабочем столе: они остаются."""
     sync = (SCRIPTS / "sync_firmware_desktop.sh").read_text(encoding="utf-8")
-    assert "motor_wheel_${module}.ino" in sync
+    assert "motor_dual_${mtype}.ino" in sync
     flash = (SCRIPTS / "flash_firmware.sh").read_text(encoding="utf-8")
     assert "firmware/motor_wheel/motor_wheel.ino" in flash

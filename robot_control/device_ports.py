@@ -3,8 +3,9 @@
 Автопоиск портов отключён: ни один порт не назначается программой. Оператор
 на бортовом экране (страница «Устройства») сам указывает:
 
-* четыре порта колёсных модулей — платы сами сообщают роли FL/FR/RL/RR в
-  защищённой телеметрии fw22+, поэтому порядок портов не важен;
+* два порта колёсных модулей (передний FL+FR, задний RL+RR) — платы сами
+  сообщают роли FL/FR/RL/RR в защищённой телеметрии fw22+, поэтому порядок
+  портов не важен;
 * отдельный видеопорт каждой из четырёх камер (FL, FR, RL, RR);
 * порт лидара, Kinect, чекового принтера и BMS.
 
@@ -116,7 +117,7 @@ ROLE_ENV_HINTS: dict[str, str] = {
 
 #: Кому принадлежит порт — так и пишем в ошибке, а не «занят».
 OWNER_TITLES: dict[str, str] = {
-    "wheel_1": "колесо 1", "wheel_2": "колесо 2", "wheel_3": "колесо 3", "wheel_4": "колесо 4",
+    "wheel_1": "колесо 1", "wheel_2": "колесо 2",
     "camera_FL": "камера FL", "camera_FR": "камера FR", "camera_RL": "камера RL",
     "camera_RR": "камера RR",
     "lidar": "лидар", "kinect": "Kinect", "bms": "BMS", "printer": "принтер",
@@ -164,7 +165,7 @@ def env_value(*keys: str) -> str:
 
 
 def wheel_ports(raw: Iterable[str] | None = None) -> list[str]:
-    """Четыре ручных порта колёс; позиция в списке не задаёт роль колеса."""
+    """Два ручных порта колёсных модулей; позиция в списке не задаёт роль колеса."""
     if raw is None:
         source: Iterable[str] = (os.environ.get(WHEEL_ENV_KEY) or "").split(",")
     else:
@@ -194,7 +195,7 @@ def assignments() -> dict[str, str]:
 
 
 def assigned_ports(except_role: str | None = None) -> dict[str, str]:
-    """Все назначенные порты (включая четыре колеса) для проверки уникальности."""
+    """Все назначенные порты (включая колёса) для проверки уникальности."""
     out: dict[str, str] = {}
     for index, port in enumerate(wheel_ports()):
         if port and except_role != "wheels":
@@ -250,7 +251,7 @@ def validate(role: str, port: str) -> str:
     """Проверить путь и уникальность назначения. Пустая строка = «не назначен»."""
     port = _clean(port)
     if role == "wheels":
-        raise PortError("Четыре порта колёс проверяются вместе (validate_wheels)")
+        raise PortError("Два порта колёс проверяются вместе (validate_wheels)")
     if role not in ROLE_ENV:
         raise PortError("Неизвестное устройство: %s" % role)
     if not port:
