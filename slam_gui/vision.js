@@ -36,7 +36,7 @@ const LIDAR_MAX = 10;
 const ROBOT_LENGTH_M = 0.75;
 const ROBOT_WIDTH_M = 0.60;
 const ROBOT_HEIGHT_M = 0.30;
-const LIDAR_OFFSET_X_M = 0.28;
+const LIDAR_OFFSET_X_M = 0.19;
 const GRID_RES = 0.12;
 const GRID_W = 320;
 const GRID_H = 240;
@@ -508,7 +508,7 @@ function drawRobotTop(ctx, u, v, yaw, s) {
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  /* Лидар спереди корпуса (+28 см по оси X) */
+  /* Лидар спереди корпуса (+19 см по оси X) */
   ctx.fillStyle = "#27c1e8";
   ctx.strokeStyle = "#ffffff";
   ctx.lineWidth = Math.max(1, s * 0.04);

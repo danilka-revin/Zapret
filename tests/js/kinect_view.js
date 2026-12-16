@@ -9,27 +9,35 @@ assert.deepEqual(decodeFrame(payload), [[-.5, .5, 1], [-1, -1, 2], [1.5, -1.5, 3
 assert.deepEqual(decodeFrame({...payload, data: '!!!!'}), []);
 assert.deepEqual(decodeFrame({...payload, notForNavigation: false}), []);
 assert.deepEqual(decodeFrame({...payload, width: 161}), []);
-const lidarPoint = transformLidar([{a: 0, r: 1}], .28)[0];
+const lidarPoint = transformLidar([{a: 0, r: 1}])[0];
 assert.ok(Math.abs(lidarPoint[0]) < 1e-9);
-assert.equal(lidarPoint[1], .55);
-assert.ok(Math.abs(lidarPoint[2] - 1.28) < 1e-9);
+assert.equal(lidarPoint[1], .70);
+assert.ok(Math.abs(lidarPoint[2] - 1.19) < 1e-9);
 assert.equal(lidarPoint[3], 'lidar');
-const kinectPoint = transformKinect([[.2, 0, 1]], {z_m: .45, yaw_deg: 0, pitch_deg: 0}, .28)[0];
+const kinectPoint = transformKinect([[.2, 0, 1]], {x_m: .45, y_m: 0, z_m: .30, yaw_deg: 0, pitch_deg: 0}, .19)[0];
 assert.ok(Math.abs(kinectPoint[0] - .2) < 1e-9);
-  assert.equal(kinectPoint[1], .45);
-assert.ok(Math.abs(kinectPoint[2] - 1.41) < 1e-9);
+assert.equal(kinectPoint[1], .30);
+assert.ok(Math.abs(kinectPoint[2] - 1.45) < 1e-9);
 assert.equal(kinectPoint[3], 'kinect');
+const kinectCustom = transformKinect([[0, 0, 1]], {x_m: .52, y_m: .1, z_m: .25, yaw_deg: 0, pitch_deg: 0}, .19)[0];
+assert.ok(Math.abs(kinectCustom[0] - (-.1)) < 1e-9);
+assert.equal(kinectCustom[1], .25);
+assert.ok(Math.abs(kinectCustom[2] - 1.52) < 1e-9);
+const kinectFallback = transformKinect([[0, 0, 1]], {}, .30)[0];
+assert.equal(kinectFallback[1], .30);
+assert.ok(Math.abs(kinectFallback[2] - 1.45) < 1e-9, 'без mount.x_m Kinect остаётся на 0.45 м от центра корпуса');
 assert.deepEqual(orbitCoordinates([0, 0, 0], .4, -.2), [0, 0, 0], 'robot origin is the orbit pivot');
 assert.deepEqual(orbitCoordinates([0, 0, 2], 0, 0), [0, 0, 2], 'no fixed forward offset moves the pivot');
 // Зона видимости: усечённая пирамида, дальние углы конечны и расходятся
 // ровно на заданные углы/дальность из калибровки.
-const frustum = kinectFrustum({z_m: .45, yaw_deg: 0, pitch_deg: 0},
-  {hfov_deg: 57, vfov_deg: 43, min_range_m: .45, max_range_m: 4}, .28);
+const frustum = kinectFrustum({x_m: .45, y_m: 0, z_m: .30, yaw_deg: 0, pitch_deg: 0},
+  {hfov_deg: 57, vfov_deg: 43, min_range_m: .45, max_range_m: 4}, .19);
 assert.equal(frustum.faces.length, 5, '4 боковые грани + дальняя плоскость');
 assert.ok(frustum.rings.length >= 3, 'метки дальности 1/2/3/4 м');
 assert.ok(frustum.farRect.every(p => p.every(Number.isFinite)), 'нет NaN в 3D-геометрии');
 assert.ok(Math.abs(frustum.far - 4) < 1e-9);
-assert.ok(Math.abs(frustum.origin[2] - .41) < 1e-9, 'Kinect на 130 мм впереди лидара');
+assert.ok(Math.abs(frustum.origin[1] - .30) < 1e-9, 'Kinect на высоте 300 мм');
+assert.ok(Math.abs(frustum.origin[2] - .45) < 1e-9, 'Kinect на 450 мм впереди центра корпуса');
 const farWidth = Math.hypot(frustum.farRect[1][0] - frustum.farRect[0][0],
   frustum.farRect[1][2] - frustum.farRect[0][2]);
 assert.ok(Math.abs(farWidth - 2 * 4 * Math.tan(57 * Math.PI / 360)) < 1e-9);
@@ -55,15 +63,19 @@ assert.equal(articulated.length, 4);
 assert.ok(Math.abs(articulated.find(w => w.id === 'FL').yaw - Math.PI / 6) < 1e-9);
 assert.equal(articulated.find(w => w.id === 'FR').angle, -15);
 assert.deepEqual(articulated.find(w => w.id === 'FL').center, [-.2, .145, .3]);
-const fullRobot = robotParts(null, {wheelbase: .5, track: .4}, .3);
+const fullRobot = robotParts(null, {wheelbase: .5, track: .4}, .19);
 const shell = fullRobot.find(part => part.kind === 'shell');
 assert.equal(Math.max(...shell.footprint.map(point => point[0])), .3);
 assert.equal(Math.min(...shell.footprint.map(point => point[0])), -.3);
 assert.equal(Math.max(...shell.footprint.map(point => point[1])), .375);
-assert.equal(fullRobot.find(part => part.kind === 'lidar').center[1], .55);
-assert.equal(fullRobot.find(part => part.kind === 'lidar').center[2], .3);
-assert.equal(fullRobot.find(part => part.kind === 'kinectLens').center[1], .45);
-assert.equal(fullRobot.find(part => part.kind === 'kinectLens').center[2], .43);
+assert.equal(fullRobot.find(part => part.kind === 'lidar').center[1], .70);
+assert.equal(fullRobot.find(part => part.kind === 'lidar').center[2], .19);
+const lidarPosts = fullRobot.filter(part => part.kind === 'lidarPost' && Math.abs(part.center[2] - .19) < .1);
+assert.equal(lidarPosts.length, 4);
+assert.ok(Math.abs((lidarPosts[0].center[1] - lidarPosts[0].size[1] / 2) - .503) < 1e-9, 'стойки упираются в крышу');
+assert.ok(Math.abs((lidarPosts[0].center[1] + lidarPosts[0].size[1] / 2) - .665) < 1e-9, 'стойки доходят до низа лидара');
+assert.equal(fullRobot.find(part => part.kind === 'kinectLens').center[1], .30);
+assert.equal(fullRobot.find(part => part.kind === 'kinectLens').center[2], .45);
 assert.equal(articulated.find(w => w.id === 'RR').angle, null);
 const staleRobot = robotParts({fresh: false, wheels: [{id: 'FL', angle: 30}]})
   .find(part => part.kind === 'wheel' && part.id === 'FL');
@@ -166,14 +178,14 @@ vm.runInNewContext(source, context);
   interval();
   assert.equal(fetches, requests, 'no Kinect polling in lidar mode');
   window.RCKinectView.setLidarScan([{a: 0, r: 2}, {a: Math.PI / 2, r: 1}],
-    {connected: true, age_s: .1, lidar_offset_m: .28});
+    {connected: true, age_s: .1, lidar_offset_m: .19});
   elements['sensor-combined'].emit('click');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(window.RCKinectView.mode(), 'combined');
   assert.equal(elements['sensor-combined'].attrs['aria-pressed'], 'true');
   assert.equal(elements['kinect-3d-empty'].hidden, true);
   assert.match(elements['kinect-3d-status'].textContent, /Лидар: 2 точки · Kinect:/);
-  assert.match(elements['kinect-3d-mode-note'].textContent, /Модель робота · фактические углы колёс \(при свежей телеметрии\) · Лидар z=550 мм · Kinect \+130 мм вперёд, z=450 мм/);
+  assert.match(elements['kinect-3d-mode-note'].textContent, /Модель робота · фактические углы колёс \(при свежей телеметрии\) · Лидар x=190 мм, z=700 мм · Kinect x=450 мм, z=300 мм/);
   assert.match(elements['kinect-3d-mode-note'].textContent, /зона Kinect 57°×43°, до 4\.0 м/);
   assert.equal(elements['kinect-fov-toggle'].hidden, false, 'в общем обзоре доступен переключатель зоны');
   assert.equal(elements['kinect-fov-toggle'].attrs['aria-pressed'], 'true');

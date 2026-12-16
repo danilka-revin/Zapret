@@ -39,18 +39,18 @@ def test_serial_and_ros_transform_only_once_and_peer_is_already_body_frame(monke
     assert lidar_mount_yaw_deg() == 180
 
 
-def test_rotated_front_obstacle_in_grid_from_28cm_sensor(monkeypatch):
+def test_rotated_front_obstacle_in_grid_from_19cm_sensor(monkeypatch):
     monkeypatch.setenv('RC_LIDAR_YAW_DEG', '180')
     monkeypatch.delenv('RC_LIDAR_OFFSET_M', raising=False)
     manager = LidarManager()
     manager._store_scan([{'a': math.pi, 'r': 2}], 'serial:ttyUSB0')
     mapping = SlamMapService(MapSettings(size_m=10, resolution=0.05))
     assert mapping.ingest(manager.get_scan())
-    assert mapping.navigation_snapshot()['lidarOffsetM'] == pytest.approx(.28)
-    assert mapping._grid.get(*mapping._grid.cell_of(2.28, 0)) >= 65
-    assert mapping._grid.get(*mapping._grid.cell_of(-1.72, 0)) == 255
+    assert mapping.navigation_snapshot()['lidarOffsetM'] == pytest.approx(.19)
+    assert mapping._grid.get(*mapping._grid.cell_of(2.19, 0)) >= 65
+    assert mapping._grid.get(*mapping._grid.cell_of(-1.81, 0)) == 255
     assert mapping.navigation_snapshot()['pose'] == {'x': 0.0, 'y': 0.0, 'yaw': 0.0}
-    mapping._pose.pose = (-.28, .28, math.pi / 2)
+    mapping._pose.pose = (-.19, .19, math.pi / 2)
     pose = mapping.navigation_snapshot()['pose']
     assert pose['x'] == pytest.approx(0, abs=1e-9)
     assert pose['y'] == pytest.approx(0, abs=1e-9)

@@ -62,7 +62,7 @@ _CAMERA_DEFAULTS: dict[str, dict[str, Any]] = {
 
 _KINECT_DEFAULTS: dict[str, Any] = {
     # Положение и ориентация на корпусе.
-    "x_m": 0.35, "y_m": 0.0, "z_m": 0.45,
+    "x_m": 0.45, "y_m": 0.0, "z_m": 0.30,
     "yaw_deg": 0.0, "pitch_deg": 0.0,
     # Kinect 360: 57° × 43°, рабочий диапазон глубины 0,45…4,0 м.
     "hfov_deg": 57.0, "vfov_deg": 43.0,
@@ -190,7 +190,7 @@ KINECT_REAR_ENV_KEYS: dict[str, str] = {
     field: key.replace("RC_KINECT_", "RC_KINECT_REAR_", 1)
     for field, key in KINECT_ENV_KEYS.items()
 }
-_KINECT_REAR_DEFAULTS = dict(_KINECT_DEFAULTS, x_m=-0.35, yaw_deg=180.0, pitch_deg=0.0)
+_KINECT_REAR_DEFAULTS = dict(_KINECT_DEFAULTS, x_m=-0.35, z_m=0.45, yaw_deg=180.0, pitch_deg=0.0)
 
 
 def rear_kinect_enabled() -> bool:

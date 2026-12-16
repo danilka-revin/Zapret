@@ -18,7 +18,7 @@ import pytest
 from robot_control import navigation as nav
 from robot_control.navigation import NavigationError, NavigationService, plan_grid_path, plan_route
 
-LIDAR_OFFSET_M = 0.28  # лидар закреплён впереди центра корпуса, как на роботе
+LIDAR_OFFSET_M = 0.19  # лидар закреплён впереди центра корпуса, как на роботе
 STEP_M = 0.1          # сколько метров проходит фальшивое шасси за один тик
 CLOCK_STEP = 0.2      # сколько «секунд» длится один тик в подставных часах
 

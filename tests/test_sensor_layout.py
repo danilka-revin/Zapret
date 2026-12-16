@@ -39,7 +39,8 @@ def test_four_cameras_have_stable_ids_roles_and_angles(monkeypatch):
     payload = layout.layout_payload()
     assert payload["cameraCount"] == 4
     assert payload["kinect"]["model"] == "Kinect 360"
-    assert payload["kinect"]["z_m"] == pytest.approx(0.45)
+    assert payload["kinect"]["x_m"] == pytest.approx(0.45)
+    assert payload["kinect"]["z_m"] == pytest.approx(0.30)
     assert payload["duplicatePorts"] == []
 
 
@@ -76,7 +77,8 @@ def test_rear_kinect_is_optional_and_has_own_geometry(monkeypatch):
     specs = layout.kinect_specs()
     assert set(specs) == {"front", "rear"}
     assert specs["rear"]["x_m"] == -0.42 and specs["rear"]["yaw_deg"] == 175.0
-    assert specs["front"]["x_m"] == pytest.approx(0.35), "передний не должен меняться"
+    assert specs["front"]["x_m"] == pytest.approx(0.45), "передний не должен меняться"
+    assert specs["front"]["z_m"] == pytest.approx(0.30), "передний не должен меняться"
     assert layout.layout_payload()["rearKinectEnabled"] is True
 
 

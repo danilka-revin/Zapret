@@ -1,7 +1,8 @@
 /* Страница «Карта лидара» и отдельное окно «Движение по маршруту».
  *
  * Габариты робота: длина 75 см (0.75 м), ширина 60 см (0.60 м), высота 30 см (0.30 м).
- * Лидар установлен спереди корпуса (+0.28 м по продольной оси +X).
+ * Лидар установлен спереди корпуса (+0.19 м по продольной оси +X, высота 0.70 м).
+ * Kinect 360 установлен спереди (+0.45 м по оси +X, высота 0.30 м).
  *
  * Карту строит сервер (robot_control/slam_map.py): он же впитывает сканы
  * лидара, считает позу и перезаписывает файл карты на рабочем столе.
@@ -22,7 +23,8 @@
   const ROBOT_LENGTH_M = 0.75;
   const ROBOT_WIDTH_M = 0.60;
   const ROBOT_HEIGHT_M = 0.30;
-  const LIDAR_OFFSET_X_M = 0.28;
+  const LIDAR_OFFSET_X_M = 0.19;
+  const KINECT_OFFSET_X_M = 0.45;
   const WHEELBASE_M = 0.50;    // расстояния между осями поворота, по умолчанию
   const TRACK_M = 0.38;
   const GOAL_STORAGE_KEY = 'rc_nav_goal_v1';
@@ -796,10 +798,10 @@
     return { x: +last.x, y: +last.y, yaw: baseYaw || 0, steerRad: 0, segmentIndex: segs.length, totalM };
   }
 
-  /* Боковой профиль 75 × 30 см с передним лидаром в углу окна маршрута. */
+  /* Боковой профиль 75 × 30 см с передним лидаром (+19 см, h=70 см) и Kinect (+45 см, h=30 см). */
   function drawSideProfileInset(ctx, width, height, nowSec) {
-    const boxW = Math.min(230, Math.max(170, Math.round(width * 0.28)));
-    const boxH = 88;
+    const boxW = Math.min(238, Math.max(210, Math.round(width * 0.28)));
+    const boxH = 104;
     const x0 = width - boxW - 14;
     const y0 = height - boxH - 26;
     if (x0 < 12 || y0 < 40) return;
@@ -816,13 +818,13 @@
     ctx.fillStyle = '#9fb4c4';
     ctx.font = 'bold 10px ui-monospace, monospace';
     ctx.textAlign = 'left';
-    ctx.fillText('ПРОФИЛЬ: 75×60×30 см · ЛИДАР СПЕРЕДИ', x0 + 8, y0 + 14);
+    ctx.fillText('ПРОФИЛЬ: 75×60×30 см', x0 + 8, y0 + 13);
 
-    // Масштаб профиля: длина 75 см -> 108 px, высота 30 см -> 34 px.
+    // Масштаб профиля: длина 75 см -> 108 px, высота корпуса 30 см -> 22 px.
     const bodyW = 108;
-    const bodyH = 28;
+    const bodyH = 22;
     const bx = x0 + 28;
-    const by = y0 + 36;
+    const by = y0 + 52;
     ctx.fillStyle = 'rgba(192, 80, 90, .82)';
     ctx.strokeStyle = '#f5f2f4';
     ctx.lineWidth = 1.4;
@@ -834,7 +836,7 @@
     // Колёса сбоку.
     for (const wx of [bx + 18, bx + bodyW - 18]) {
       ctx.beginPath();
-      ctx.arc(wx, by + bodyH + 3, 9, 0, Math.PI * 2);
+      ctx.arc(wx, by + bodyH + 2, 8, 0, Math.PI * 2);
       ctx.fillStyle = '#1b1f26';
       ctx.fill();
       ctx.strokeStyle = '#8fa4b5';
@@ -842,9 +844,11 @@
       ctx.stroke();
     }
 
-    // Башня лидара СПЕРЕДИ (правый передний край корпуса).
+    // Стойка и башня лидара (+19 см вперёд, 70 см от пола).
     const lx = bx + bodyW * (0.5 + lidarOffset() / ROBOT_LENGTH_M);
-    const ly = by - 6;
+    const ly = y0 + 27;
+    ctx.fillStyle = '#9fb4c4';
+    ctx.fillRect(lx - 2, ly + 6, 4, by - (ly + 6));
     ctx.fillStyle = '#27c1e8';
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.2;
@@ -855,21 +859,50 @@
 
     // Лучи переднего лидара.
     const sweep = Math.sin(nowSec * 4) * 0.18;
+    const rayEnd = Math.min(x0 + boxW - 6, lx + 56);
     ctx.beginPath();
     ctx.moveTo(lx + 6, ly + 3);
-    ctx.lineTo(lx + 52, ly - 12 + sweep * 20);
-    ctx.lineTo(lx + 52, ly + 18 + sweep * 20);
+    ctx.lineTo(rayEnd, ly - 9 + sweep * 14);
+    ctx.lineTo(rayEnd, ly + 15 + sweep * 14);
     ctx.closePath();
     ctx.fillStyle = 'rgba(39, 193, 232, .22)';
     ctx.fill();
 
-    // Размерные подписи: 75 см и 30 см.
+    // Кронштейн и Kinect 360 (+45 см вперёд, 30 см от пола).
+    const kx = Math.min(x0 + boxW - 14, bx + bodyW * (0.5 + KINECT_OFFSET_X_M / ROBOT_LENGTH_M));
+    const ky = by + Math.round(bodyH / 2);
+    if (kx - 3 > bx + bodyW) {
+      ctx.fillStyle = '#9fb4c4';
+      ctx.fillRect(bx + bodyW, ky - 2, kx - 3 - (bx + bodyW), 4);
+    }
+    ctx.fillStyle = '#38bdf8';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.rect(kx - 3, ky - 5, 6, 10);
+    ctx.fill();
+    ctx.stroke();
+    const kinectEnd = Math.min(x0 + boxW - 6, kx + 34);
+    if (kinectEnd > kx + 3) {
+      ctx.beginPath();
+      ctx.moveTo(kx + 3, ky);
+      ctx.lineTo(kinectEnd, ky - 8);
+      ctx.lineTo(kinectEnd, ky + 8);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(56, 189, 248, .18)';
+      ctx.fill();
+    }
+
+    // Размерные подписи: 75 см, 30 см, датчики.
     ctx.fillStyle = '#d7e5f0';
     ctx.font = '10px ui-monospace, monospace';
-    ctx.fillText('75 см (0.75 м)', bx + 16, by + bodyH + 18);
-    ctx.fillText('30 см', bx - 24, by + 18);
+    ctx.fillText('75 см (0.75 м)', bx + 16, y0 + 96);
+    ctx.fillText('30 см', bx - 24, by + 14);
     ctx.fillStyle = '#7ee4ff';
-    ctx.fillText('лидар', lx - 10, ly - 3);
+    ctx.fillText('лидар 70 см', lx - 74, ly + 6, 64);
+    ctx.fillStyle = '#93dcff';
+    ctx.textAlign = 'right';
+    ctx.fillText('Kinect 30 см', x0 + boxW - 6, ky + 16, Math.max(48, x0 + boxW - (bx + bodyW) - 4));
     ctx.restore();
   }
 

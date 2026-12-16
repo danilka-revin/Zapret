@@ -82,7 +82,7 @@ class FakeKinect:
 
     @property
     def spec(self):
-        return {"x_m": 0.35, "y_m": 0.0, "z_m": 0.45, "yaw_deg": 0.0,
+        return {"x_m": 0.45, "y_m": 0.0, "z_m": 0.30, "yaw_deg": 0.0,
                 "pitch_deg": 0.0, "hfov_deg": 57.0, "vfov_deg": 43.0,
                 "min_range_m": 0.45, "max_range_m": 4.0}
 
