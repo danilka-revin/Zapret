@@ -80,7 +80,7 @@ const calibration = {
   groups: [
     { id: 'kinect', title: 'Kinect 360', fields: [
       { key: 'RC_KINECT_HFOV_DEG', label: 'Угол', unit: '°', value: 57, min: 10, max: 170, step: 0.5 },
-      { key: 'RC_KINECT_X_M', label: 'X', unit: 'м', value: 0.35, min: -2, max: 2, step: 0.01 },
+      { key: 'RC_KINECT_X_M', label: 'X', unit: 'м', value: 0.45, min: -2, max: 2, step: 0.01 },
       { key: 'RC_NAV_MPS_PER_PERCENT', label: 'Скорость', unit: 'м/с', value: null,
         min: 0.0001, max: 1, step: 0.0001, measured: true },
     ] },

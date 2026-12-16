@@ -255,7 +255,7 @@ def ground_points_from_depth(frame: Any, spec: dict[str, Any], *,
     max_r = float(spec.get("max_range_m", 4.0))
     mount_x = float(spec.get("x_m", 0.0))
     mount_y = float(spec.get("y_m", 0.0))
-    mount_z = float(spec.get("z_m", 0.45))
+    mount_z = float(spec.get("z_m", 0.30))
     result: list[dict[str, float]] = []
     values = frame.values
     for v in range(height):

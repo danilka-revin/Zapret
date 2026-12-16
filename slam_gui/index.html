@@ -583,7 +583,7 @@
     function sync(){
       try{
         if(window.RCKinectView && window.state && Array.isArray(window.state.scan)){
-          window.RCKinectView.setLidarScan(window.state.scan, {connected: true, age_s: 0.04, lidar_offset_m: 0.28, demo: false});
+          window.RCKinectView.setLidarScan(window.state.scan, {connected: true, age_s: 0.04, lidar_offset_m: 0.19, demo: false});
         }
       }catch(e){}
     }

@@ -32,7 +32,7 @@
   const ROBOT_LENGTH_M = 0.75;
   const ROBOT_WIDTH_M = 0.60;
   const ROBOT_HEIGHT_M = 0.30;
-  const LIDAR_OFFSET_X_M = 0.28;
+  const LIDAR_OFFSET_X_M = 0.19;
   const WHEELBASE_M = 0.50;    // расстояния между осями поворота, по умолчанию
   const TRACK_M = 0.38;
   const WHEEL_LEN_M = 0.14;    // размер колеса вдоль оси, м
@@ -420,7 +420,7 @@
   }
 
   // Шасси в масштабе метра: корпус 75×60 см (высота 30 см), четыре колеса,
-  // лидар спереди корпуса (+0.28 м по X) и нос-стрелка.
+  // лидар спереди корпуса (+0.19 м по X) и нос-стрелка.
   function drawRobot(ctx, view, L) {
     if (window.RCRobotModel) {
       window.RCRobotModel.draw(ctx, L.cx + view.py * L.k, L.cy + view.px * L.k, Math.PI / 2, L.k,

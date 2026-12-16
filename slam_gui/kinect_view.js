@@ -24,9 +24,10 @@
     }
     return result;
   }
-  const LIDAR_HEIGHT_M = 0.55;
-  const KINECT_FORWARD_OF_LIDAR_M = 0.13;
-  const DEFAULT_LIDAR_OFFSET_M = 0.28;
+  const LIDAR_HEIGHT_M = 0.70;
+  const DEFAULT_LIDAR_OFFSET_M = 0.19;
+  const DEFAULT_KINECT_X_M = 0.45;
+  const DEFAULT_KINECT_Z_M = 0.30;
   function transformLidar(points, lidarOffsetM = DEFAULT_LIDAR_OFFSET_M, heightM = LIDAR_HEIGHT_M) {
     if (!Array.isArray(points)) return [];
     const offset = Number.isFinite(Number(lidarOffsetM)) ? Number(lidarOffsetM) : DEFAULT_LIDAR_OFFSET_M;
@@ -36,20 +37,21 @@
   }
   function transformKinect(points, mount = {}, lidarOffsetM = DEFAULT_LIDAR_OFFSET_M) {
     if (!Array.isArray(points)) return [];
-    const offset = Number.isFinite(Number(lidarOffsetM)) ? Number(lidarOffsetM) : DEFAULT_LIDAR_OFFSET_M;
-    const zMount = Number.isFinite(Number(mount.z_m)) ? Number(mount.z_m) : 0.45;
+    void lidarOffsetM;
+    const sensorX = finiteNumber(mount.x_m, DEFAULT_KINECT_X_M);
+    const sensorY = finiteNumber(mount.y_m, 0);
+    const zMount = finiteNumber(mount.z_m, DEFAULT_KINECT_Z_M);
     const yaw = (Number.isFinite(Number(mount.yaw_deg)) ? Number(mount.yaw_deg) : 0) * Math.PI / 180;
     const pitch = (Number.isFinite(Number(mount.pitch_deg)) ? Number(mount.pitch_deg) : 0) * Math.PI / 180;
     const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
     const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
-    const sensorX = offset + KINECT_FORWARD_OF_LIDAR_M;
     return points.filter(p => p && p.length >= 3 && p.slice(0, 3).every(Number.isFinite)).map(p => {
       const xRight = p[0], yUp = p[1], zForward = p[2];
       const pitchedUp = yUp * cosP - zForward * sinP;
       const pitchedForward = yUp * sinP + zForward * cosP;
       const robotForward = pitchedForward * cosY + xRight * sinY;
       const robotLeft = pitchedForward * sinY - xRight * cosY;
-      return [-robotLeft, zMount + pitchedUp, sensorX + robotForward, 'kinect'];
+      return [-(sensorY + robotLeft), zMount + pitchedUp, sensorX + robotForward, 'kinect'];
     });
   }
   function orbitCoordinates(point, yaw, pitch, center = [0, 0, 0]) {
@@ -76,7 +78,9 @@
    * берутся из calibrations, а не из hardcoded 57°/43°. */
   function kinectFrustum(mount = {}, spec = {}, lidarOffsetM = DEFAULT_LIDAR_OFFSET_M) {
     const offset = finiteNumber(lidarOffsetM, DEFAULT_LIDAR_OFFSET_M);
-    const zMount = finiteNumber(mount.z_m, 0.45);
+    const sensorX = finiteNumber(mount.x_m === undefined ? spec.x_m : mount.x_m, DEFAULT_KINECT_X_M);
+    const sensorY = finiteNumber(mount.y_m === undefined ? spec.y_m : mount.y_m, 0);
+    const zMount = finiteNumber(mount.z_m === undefined ? spec.z_m : mount.z_m, DEFAULT_KINECT_Z_M);
     const yaw = finiteNumber(mount.yaw_deg === undefined ? spec.yaw_deg : mount.yaw_deg, 0) * Math.PI / 180;
     const pitch = finiteNumber(mount.pitch_deg === undefined ? spec.pitch_deg : mount.pitch_deg, 0) * Math.PI / 180;
     const hfovDeg = Math.max(5, Math.min(140, finiteNumber(spec.hfov_deg === undefined ? mount.hfov_deg : spec.hfov_deg, 57)));
@@ -87,7 +91,7 @@
     const tanV = Math.tan(vfovDeg * Math.PI / 360);
     const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
     const cosP = Math.cos(pitch), sinP = Math.sin(pitch);
-    const origin = [0, zMount, offset + KINECT_FORWARD_OF_LIDAR_M];
+    const origin = [-sensorY, zMount, sensorX];
     // Те же базисы, что и transformKinect: ось, «вправо» и «вверх» камеры.
     const axis = [-cosP * sinY, -sinP, cosP * cosY];
     const right = [cosY, 0, sinY];
@@ -178,11 +182,18 @@
     }
     return {geom, shape, faces};
   }
-  function robotParts(live, geometry = {}, lidarOffsetM = DEFAULT_LIDAR_OFFSET_M) {
+  function robotParts(live, geometry = {}, lidarOffsetM = DEFAULT_LIDAR_OFFSET_M, kinectMount = {}) {
     const wheelbase = Number.isFinite(Number(geometry.wheelbase)) ? Number(geometry.wheelbase) : 0.50;
     const track = Number.isFinite(Number(geometry.track)) ? Number(geometry.track) : 0.38;
     const wheels = new Map((live && Array.isArray(live.wheels) ? live.wheels : []).map(w => [w.id, w]));
-    const kinectForward = lidarOffsetM + KINECT_FORWARD_OF_LIDAR_M;
+    const lidarX = finiteNumber(lidarOffsetM, DEFAULT_LIDAR_OFFSET_M);
+    const kinectForward = finiteNumber(kinectMount && kinectMount.x_m, DEFAULT_KINECT_X_M);
+    const kinectSide = finiteNumber(kinectMount && kinectMount.y_m, 0);
+    const kinectZ = finiteNumber(kinectMount && kinectMount.z_m, DEFAULT_KINECT_Z_M);
+    const bezelBack = kinectForward - .039;
+    const roofTop = .503;
+    const lidarBottom = LIDAR_HEIGHT_M - .035;
+    const postH = Math.max(.01, lidarBottom - roofTop);
     const bevel = (width, length, cut) => [
       [-width / 2 + cut, -length / 2], [width / 2 - cut, -length / 2],
       [width / 2, -length / 2 + cut], [width / 2, length / 2 - cut],
@@ -193,11 +204,14 @@
       // Low, chamfered dark shell and almost flush lid match the robot's angular case.
       {kind: 'shell', center: [0, .325, 0], yMin: .16, yMax: .49, footprint: bevel(.60, .75, .105)},
       {kind: 'roof', center: [0, .497, 0], yMin: .49, yMax: .503, footprint: bevel(.575, .725, .095)},
-      // Kinect bar is mounted on the front face; its optical center is at the measured mount.
-      {kind: 'kinectBezel', center: [0, .44, kinectForward - .025], size: [.47, .145, .028], yaw: 0},
-      {kind: 'kinectGlass', center: [0, .445, kinectForward - .010], size: [.405, .078, .012], yaw: 0},
+      // Kinect bar mounted ahead of the front face; its optical center is at the measured mount.
+      ...(bezelBack > .375 ? [-1, 1].map(side => ({kind: 'lidarPost',
+        center: [-kinectSide + side * .12, kinectZ - .01, (.375 + bezelBack) / 2],
+        size: [.028, .028, bezelBack - .375], yaw: 0})) : []),
+      {kind: 'kinectBezel', center: [-kinectSide, kinectZ - .01, kinectForward - .025], size: [.47, .145, .028], yaw: 0},
+      {kind: 'kinectGlass', center: [-kinectSide, kinectZ - .005, kinectForward - .010], size: [.405, .078, .012], yaw: 0},
       ...[-.135, -.045, .055, .145].map((x, i) => ({
-        kind: i === 2 ? 'kinectLed' : 'kinectLens', center: [x, .45, kinectForward], size: [.026, .027, .009], yaw: 0
+        kind: i === 2 ? 'kinectLed' : 'kinectLens', center: [-kinectSide + x, kinectZ, kinectForward], size: [.026, .027, .009], yaw: 0
       })),
       // Side camera bezels and amber marker lights are signature details of the shell.
       ...[-1, 1].flatMap(side => [
@@ -205,10 +219,10 @@
         {kind: 'sideLens', center: [side * .315, .426, .075], size: [.009, .042, .105], yaw: 0},
         {kind: 'amber', center: [side * .304, .285, .075], size: [.018, .04, .12], yaw: 0}
       ]),
-      // Four short standoffs and the compact top-mounted lidar puck.
+      // Four standoffs connecting the roof to the raised top-mounted lidar puck.
       ...[-1, 1].flatMap(x => [-1, 1].map(z => ({kind: 'lidarPost',
-        center: [x * .042, .523, lidarOffsetM + z * .042], size: [.012, .045, .012], yaw: 0}))),
-      {kind: 'lidar', center: [0, LIDAR_HEIGHT_M, lidarOffsetM], size: [.135, .07, .135], yaw: 0},
+        center: [x * .042, roofTop + postH / 2, lidarX + z * .042], size: [.012, postH, .012], yaw: 0}))),
+      {kind: 'lidar', center: [0, LIDAR_HEIGHT_M, lidarX], size: [.135, .07, .135], yaw: 0},
       // Small silver grab handles on the top deck.
       ...[-1, 1].flatMap(side => [
         {kind: 'handleFoot', center: [side * .225, .514, .225], size: [.065, .018, .04], yaw: 0},
@@ -235,7 +249,7 @@
   let mode = 'lidar', kinectPoints = [], lidarCloud = [], yaw = 0.25, pitch = -0.15, zoom = 1;
   let signMarkers = [], signDeadline = 0;
   let deadline = 0, lidarDeadline = 0, lidarOffsetM = DEFAULT_LIDAR_OFFSET_M;
-  let kinectMount = {z_m: 0.45, yaw_deg: 0, pitch_deg: 0};
+  let kinectMount = {x_m: DEFAULT_KINECT_X_M, y_m: 0, z_m: DEFAULT_KINECT_Z_M, yaw_deg: 0, pitch_deg: 0};
   let kinectSpec = {hfov_deg: 57, vfov_deg: 43, min_range_m: 0.45, max_range_m: 4.0};
   let showKinectFov = true;
   let fullscreen = false;
@@ -262,7 +276,8 @@
     const lText = lidarFresh ? pointCountText(lidarCloud.length) : 'нет скана';
     setMessage('Лидар: ' + lText + ' · Kinect: ' + kText + ' · live, без сохранения');
     const note = $('kinect-3d-mode-note');
-    const kinectZ = Number.isFinite(Number(kinectMount.z_m)) ? Number(kinectMount.z_m) : 0.45;
+    const kinectX = finiteNumber(kinectMount.x_m, DEFAULT_KINECT_X_M);
+    const kinectZ = finiteNumber(kinectMount.z_m, DEFAULT_KINECT_Z_M);
     const signsFresh = now < signDeadline && signMarkers.length > 0;
     const scaled = signsFresh && signMarkers.find(marker => marker.scale1to1 === false);
     const scaleNote = scaled
@@ -276,8 +291,9 @@
     const fovNote = showKinectFov
       ? ' · зона Kinect ' + hfov + '°×' + vfov + '°, до ' + far.toFixed(1) + ' м'
       : ' · зона Kinect выключена';
-    if (note) note.textContent = 'Модель робота · фактические углы колёс (при свежей телеметрии) · Лидар z=550 мм · Kinect +130 мм вперёд, z=' +
-      Math.round(kinectZ * 1000) + ' мм' + fovNote + signNote;
+    if (note) note.textContent = 'Модель робота · фактические углы колёс (при свежей телеметрии) · Лидар x=' +
+      Math.round(lidarOffsetM * 1000) + ' мм, z=' + Math.round(LIDAR_HEIGHT_M * 1000) + ' мм · Kinect x=' +
+      Math.round(kinectX * 1000) + ' мм, z=' + Math.round(kinectZ * 1000) + ' мм' + fovNote + signNote;
   }
   function draw() {
     const canvas = $('kinect-3d-canvas');
@@ -549,7 +565,7 @@
         post: {top:'#aeb6bb', front:'#6c757b', back:'#444c51', left:'#596167', right:'#858e94', bottom:'#343a3f'},
         handle: {top:'#d4dadd', front:'#8e989e', back:'#596168', left:'#747e84', right:'#b1babf', bottom:'#51595e'}
       };
-      const parts = robotParts(live, geometry, lidarOffsetM).map(part => ({part, depth: project(part.center).depth}));
+      const parts = robotParts(live, geometry, lidarOffsetM, kinectMount).map(part => ({part, depth: project(part.center).depth}));
       parts.sort((a, b) => b.depth - a.depth).forEach(({part}) => {
         if (part.kind === 'wheel') drawWheel(part, part.angle === null ? palettes.wheelUnknown : palettes.wheel);
         else if (part.kind === 'shell' || part.kind === 'roof') drawHull(part, palettes[part.kind]);
