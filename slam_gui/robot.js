@@ -2665,11 +2665,22 @@
           : 'ноль: не задан';
         homeEl.title = homeEl.textContent;
       }
+      const linkEl = $('steer-link-' + id);
+      if (linkEl) {
+        const firmware = motor && Number.isFinite(Number(motor.firmware)) ? Number(motor.firmware) : null;
+        const age = motor && Number.isFinite(Number(motor.telemetryAgeS)) ? Math.max(0, Number(motor.telemetryAgeS)) : null;
+        linkEl.dataset.link = online ? 'online' : 'offline';
+        linkEl.textContent = !online ? 'связь: нет свежей телеметрии'
+          : 'связь: fw' + (firmware === null ? '—' : firmware) + (age === null ? '' : ' · ' + (age < 1 ? Math.round(age * 1000) + ' мс' : age.toFixed(1) + ' с'));
+        linkEl.title = linkEl.textContent;
+      }
       const optoEl = $('steer-opto-' + id);
       if (optoEl) {
         const opto = online && motor && typeof motor.opto === 'boolean' ? motor.opto : null;
         optoEl.dataset.opto = opto === null ? 'unknown' : (opto ? 'on' : 'off');
-        optoEl.textContent = opto === null ? 'датчик: —' : (opto ? 'датчик: закрыт' : 'датчик: свободен');
+        optoEl.textContent = opto === null ? 'оптодатчик: нет данных' : (opto ? 'оптодатчик: сработал' : 'оптодатчик: свободен');
+        optoEl.setAttribute('aria-label', opto === null ? 'Состояние оптодатчика неизвестно' : opto ? 'Оптодатчик сработал' : 'Оптодатчик свободен');
+        optoEl.title = opto === null ? 'Нет свежего состояния оптодатчика' : opto ? 'Активный уровень LOW: оптодатчик сработал' : 'Уровень HIGH: оптодатчик свободен';
       }
       if (sendButton) sendButton.disabled = !ready || !dirty;
       card.dataset.ready = String(ready);

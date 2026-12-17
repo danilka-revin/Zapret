@@ -133,6 +133,23 @@ def test_screen_renders_without_errors(tmp_path):
     assert report["dataChip"] == "в реальном времени"
 
 
+def test_each_wheel_card_shows_live_opto_and_module_telemetry(tmp_path):
+    motors = [dict(motor(mid), firmware=30, telemetryAgeS=0.24, opto=(mid in {"FL", "RR"}))
+              for mid in MODULES]
+    motors[2]["online"] = False
+    report = run_screen(tmp_path, payload(motors=motors))
+    cards = {item["id"]: item for item in report["wheels"]}
+    assert cards["FL"]["optoState"] == "on"
+    assert cards["FL"]["optoText"] == "оптодатчик: сработал"
+    assert cards["RR"]["optoState"] == "on"
+    assert cards["FR"]["optoState"] == "off"
+    assert cards["RL"]["optoState"] == "unknown"
+    assert cards["FL"]["linkState"] == "online"
+    assert "fw30" in cards["FL"]["linkText"] and "240 мс" in cards["FL"]["linkText"]
+    assert cards["RL"]["linkState"] == "offline"
+    assert "нет свежей телеметрии" in cards["RL"]["linkText"]
+
+
 def test_wheel_ports_are_real_verified_telemetry_on_both_cards(tmp_path):
     motors = [dict(motor(mid), port=f"/dev/ttyACM{i}", portPath=f"/dev/serial/by-path/usb-{i}")
               for i, mid in enumerate(MODULES)]
