@@ -156,7 +156,7 @@ struct Wheel {
   volatile uint8_t  half_period_ticks;
   volatile uint8_t  tick_count;
   int8_t            step_dir;
-  const int         pul_pin, dir_pin, ena_pin;
+  int               pul_pin, dir_pin, ena_pin;
   // ---- оптодатчик ----
   volatile uint8_t  opto_watch;
   volatile uint8_t  opto_match;
@@ -164,7 +164,7 @@ struct Wheel {
   volatile int32_t  opto_event_step;
   int32_t           zero_step;
   bool              calibrated;
-  const int         opto_pin;
+  int               opto_pin;
   // ---- калибровка ----
   cal_state_t       cal_state;
   int32_t           cal_target;
@@ -172,7 +172,7 @@ struct Wheel {
   bool              calib_error;
   // ---- BLDC ----
   Servo             servo;
-  const int         pwm_pin, bldc_dir_pin, brk_pin, sc_pin;
+  int               pwm_pin, bldc_dir_pin, brk_pin, sc_pin;
   bool              dir_invert;
   int               drive_percent;
   int               servo_us;
@@ -188,7 +188,7 @@ struct Wheel {
   uint16_t          rpm_x10;
   uint16_t          tach_hz;
   // ---- энкодер KY-040 (замена потенциометра) ----
-  const int         enc_clk_pin, enc_dt_pin;
+  int               enc_clk_pin, enc_dt_pin;
   volatile int32_t  enc_ticks;
   volatile uint8_t  enc_last_clk;
   volatile uint8_t  enc_last_dt;
@@ -201,35 +201,62 @@ struct Wheel {
   int32_t           enc_hold_target_step; // целевые шаги, к которым тянем
   uint32_t          enc_hold_check_ms;    // следующая проверка дрейфа
   // ---- монитор ----
-  const char* const name;
+  const char        *name;
   uint32_t          brake_id;
   bool              moving_confirm;
 };
 
-Wheel w[2] = {
-  {// колесо 1 — левое
-    .pul_pin=W1_STEP_PUL, .dir_pin=W1_STEP_DIR, .ena_pin=W1_STEP_ENA,
-    .opto_pin=W1_OPTO,
-    .pwm_pin=W1_BLDC_PWM, .bldc_dir_pin=W1_BLDC_DIR, .brk_pin=W1_BLDC_BRAKE, .sc_pin=W1_BLDC_SC,
-    .dir_invert=false,
-    .enc_clk_pin=W1_ENC_CLK, .enc_dt_pin=W1_ENC_DT,
-    .enc_zero_ticks=0, .enc_calibrated=false,
-    .enc_mode=false, .enc_hold=false,
-    .enc_feedback_pending=false, .enc_hold_target_step=0, .enc_hold_check_ms=0,
-    .name=WHEEL1_NAME,
-  },
-  {// колесо 2 — правое
-    .pul_pin=W2_STEP_PUL, .dir_pin=W2_STEP_DIR, .ena_pin=W2_STEP_ENA,
-    .opto_pin=W2_OPTO,
-    .pwm_pin=W2_BLDC_PWM, .bldc_dir_pin=W2_BLDC_DIR, .brk_pin=W2_BLDC_BRAKE, .sc_pin=W2_BLDC_SC,
-    .dir_invert=(WHEEL2_INVERT_DIR != 0),
-    .enc_clk_pin=W2_ENC_CLK, .enc_dt_pin=W2_ENC_DT,
-    .enc_zero_ticks=0, .enc_calibrated=false,
-    .enc_mode=false, .enc_hold=false,
-    .enc_feedback_pending=false, .enc_hold_target_step=0, .enc_hold_check_ms=0,
-    .name=WHEEL2_NAME,
-  },
-};
+// ВАЖНО: старый avr-gcc 5.4 в комплекте Arduino 1.8.19 не поддерживает designated
+// initializers для структур с нетривиальными типами (Servo имеет конструктор):
+//   "sorry, unimplemented: non-trivial designated initializers not supported"
+// Поэтому объявляем w[2] как zero-init глобал (все поля = 0, Servo сконструируется
+// нулевым конструктором), а пины/имена/состояния проставляем в init_wheels(),
+// вызываемой первой строкой setup().
+Wheel w[2];
+
+static void init_wheel(Wheel &wh, int pul, int dir, int ena, int opto,
+                       int pwm, int bldc_dir, int brk, int sc,
+                       int enc_clk, int enc_dt, bool inv, const char *nm) {
+  noInterrupts();
+  wh.step = 0; wh.target_step = 0; wh.is_moving = false; wh.pulse_high = false;
+  wh.half_period_ticks = 0; wh.tick_count = 0;
+  wh.step_dir = 0;
+  wh.opto_watch = 0; wh.opto_match = 0; wh.opto_event = false; wh.opto_event_step = 0;
+  wh.tach_edges = 0; wh.tach_sum_us = 0; wh.tach_count = 0;
+  wh.tach_last_period_us = 0; wh.tach_has_edge = false; wh.tach_last_edge_us = 0;
+  wh.enc_ticks = 0; wh.enc_last_clk = 0; wh.enc_last_dt = 0; wh.enc_debounce = 0;
+  interrupts();
+
+  wh.pul_pin = pul; wh.dir_pin = dir; wh.ena_pin = ena;
+  wh.opto_pin = opto;
+  wh.pwm_pin = pwm; wh.bldc_dir_pin = bldc_dir; wh.brk_pin = brk; wh.sc_pin = sc;
+  wh.dir_invert = inv;
+  wh.enc_clk_pin = enc_clk; wh.enc_dt_pin = enc_dt;
+
+  wh.zero_step = 0; wh.calibrated = false;
+  wh.cal_state = CAL_IDLE; wh.cal_target = 0;
+  wh.calib_running = false; wh.calib_error = false;
+  wh.drive_percent = 0; wh.servo_us = BLDC_NEUTRAL_US; wh.brake_active = false;
+  wh.last_drive_ms = 0;
+  wh.rpm_x10 = 0; wh.tach_hz = 0;
+  wh.enc_zero_ticks = 0; wh.enc_calibrated = false;
+  wh.enc_mode = false; wh.enc_hold = false;
+  wh.enc_feedback_pending = false; wh.enc_hold_target_step = 0;
+  wh.enc_hold_check_ms = 0;
+  wh.name = nm;
+  wh.brake_id = 0; wh.moving_confirm = false;
+}
+
+static void init_wheels() {
+  init_wheel(w[0],
+    W1_STEP_PUL, W1_STEP_DIR, W1_STEP_ENA, W1_OPTO,
+    W1_BLDC_PWM, W1_BLDC_DIR, W1_BLDC_BRAKE, W1_BLDC_SC,
+    W1_ENC_CLK, W1_ENC_DT, false, WHEEL1_NAME);
+  init_wheel(w[1],
+    W2_STEP_PUL, W2_STEP_DIR, W2_STEP_ENA, W2_OPTO,
+    W2_BLDC_PWM, W2_BLDC_DIR, W2_BLDC_BRAKE, W2_BLDC_SC,
+    W2_ENC_CLK, W2_ENC_DT, (WHEEL2_INVERT_DIR != 0), WHEEL2_NAME);
+}
 
 bool encoders_enabled_global = false;
 uint8_t  serial_buf[SERIAL_LINE_CAPACITY];
@@ -982,6 +1009,8 @@ void check_watchdog() {
 
 // ======================== SETUP / LOOP ====================================
 void setup() {
+  // Заполняем структуры колёс (пины, имена, нулевые состояния) до настройки железа.
+  init_wheels();
   // выходы
   const int outs[] = { W1_STEP_PUL,W1_STEP_DIR,W1_STEP_ENA,W2_STEP_PUL,W2_STEP_DIR,W2_STEP_ENA,
                        W1_BLDC_DIR,W1_BLDC_BRAKE,W2_BLDC_DIR,W2_BLDC_BRAKE };
