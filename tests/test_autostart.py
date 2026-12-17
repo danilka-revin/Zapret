@@ -560,7 +560,7 @@ def test_kinect_publisher_autostart_is_wired_and_never_fakes_depth():
     assert "installed" in probe.stdout and "missing" in probe.stdout
 
     start = (SCRIPTS / "start_robot.sh").read_text(encoding="utf-8")
-    assert "./scripts/kinect_depth.sh" in start
+    assert "Kinect: запуск и повторные попытки" in start
     assert "RC_KINECT_PUBLISHER_AUTOSTART" in start
     stop = (SCRIPTS / "stop.sh").read_text(encoding="utf-8")
     assert "kinect-depth.pid" in stop and "robot-kinect-depth" in stop

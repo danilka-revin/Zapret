@@ -219,3 +219,33 @@ def test_freenect_raw_disparity_is_converted_to_mm_and_selected_index_passed(mon
     assert samples[3] == 0
     assert publisher.freenect_raw_to_mm(2047) == 0
     assert publisher.freenect_raw_to_mm(1093) == 0  # past tangent asymptote
+
+
+def test_saved_assignment_overrides_inherited_port_and_can_be_cleared(tmp_path, monkeypatch):
+    ports = tmp_path / 'ports.env'
+    monkeypatch.setenv('RC_DEVICE_PORTS_FILE', str(ports))
+    monkeypatch.setenv('RC_KINECT_PORT', 'usb:1-2')
+    assert publisher.configured_kinect_port() == 'usb:1-2'
+    ports.write_text('RC_KINECT_PORT=usb:1-3\n')
+    assert publisher.configured_kinect_port() == 'usb:1-3'
+    ports.write_text('RC_KINECT_PORT=\n')
+    assert publisher.configured_kinect_port() == ''
+
+
+def test_publisher_exits_for_supervisor_when_assignment_changes(tmp_path, monkeypatch, capsys):
+    ports = tmp_path / 'ports.env'
+    ports.write_text('RC_KINECT_PORT=usb:1-2\n')
+    monkeypatch.setenv('RC_DEVICE_PORTS_FILE', str(ports))
+    monkeypatch.setattr(publisher, 'usb_topology_for_port', lambda port: port.removeprefix('usb:'))
+    monkeypatch.setattr(publisher, 'freenect_index_for_port', lambda port: 0)
+    monkeypatch.setattr(publisher, 'grab', lambda *a, **kw: (array.array('H', [1000]), 1, 1))
+    monkeypatch.setattr(publisher.time, 'sleep', lambda _: None)
+    calls = []
+    def post(*args, **kwargs):
+        calls.append(kwargs['capture_port'])
+        ports.write_text('RC_KINECT_PORT=usb:1-3\n')
+        return {'ok': True}
+    monkeypatch.setattr(publisher, 'post', post)
+    assert publisher.main(['--source', 'freenect', '--width', '1', '--height', '1']) == 0
+    assert calls == ['usb:1-2']
+    assert 'назначение порта изменилось' in capsys.readouterr().err

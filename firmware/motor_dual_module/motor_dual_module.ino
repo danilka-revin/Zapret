@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- * Двухканальный моторный модуль Zapret fw33
+ * Двухканальный моторный модуль Zapret fw35
  * ============================================================================
  * Одна Arduino Mega 2560 управляет двумя колесными каналами (руль + тяга).
  * FRONT CH1=FL, CH2=FR; REAR CH1=RL, CH2=RR.
@@ -23,9 +23,10 @@
  *   └─────────────────────────┴─────────────────────────┘
  *   Пин STOP у ОБОИХ ZS-Z11H НИКУДА НЕ ПОДКЛЮЧАЕТСЯ (изолировать).
  *
- * Протокол полностью совместим с одноканальной прошивкой fw26:
- *   * Сервер посылает «w FL 12.5», «t FR -8» и т.д. — плата обрабатывает
- *     только команды, адресованные её колёсам, и молча игнорирует чужие.
+ * fw34: @C CH1|CH2|BOARD CRC16, '-' означает пустое поле.
+ *   * Сервер помещает «w FL 12.5», «t FR -8» и т.д. в свой канал;
+ *     имена каналов и CRC проверяются до выполнения всего пакета.
+ *     Старые незащищённые команды не выполняются, кроме аварийных b и s q.
  *   * Телеметрия выдаёт ДВА кадра @TLM в цикле (один на каждое колесо)
  *     с CRC16/Modbus и правильным mod=FL/FR/RL/RR.
  *   * Добавлена команда «u <COL> 0|1» для разблокировки/блокировки руля
@@ -60,8 +61,8 @@
 
 // Скорость порта и прочие константы
 #define SERIAL_BAUD               115200
-#define FIRMWARE_PROTOCOL         33     // fw33: restore the verified physical left/right channel map
-#define SERIAL_LINE_CAPACITY      96
+#define FIRMWARE_PROTOCOL         35     // fw35: checked packets and corrected direct drive
+#define SERIAL_LINE_CAPACITY      192
 #define FAST_TELEMETRY_PERIOD_MS  30     // @F каждые 30 мс
 #define FULL_TELEMETRY_PERIOD_MS  200    // @TLM каждые 200 мс
 #define SERIAL_LINE_TIMEOUT_MS    1000
@@ -165,18 +166,20 @@ struct Wheel {
   volatile int32_t  opto_event_step;
   int32_t           zero_step;
   bool              calibrated;
+  bool              homed_opto;
   int               opto_pin;
   // ---- калибровка ----
   cal_state_t       cal_state;
   int32_t           cal_target;
   bool              calib_running;
-  bool              calib_error;
+  uint8_t           calib_error;
   // ---- BLDC ----
   Servo             servo;
   int               pwm_pin, bldc_dir_pin, brk_pin, sc_pin;
   bool              dir_invert;
   int               drive_percent;
   int               servo_us;
+  uint8_t           servo_value; // actual v value, or equivalent t scale
   bool              brake_active;
   uint32_t          last_drive_ms;
   // ---- тахометр ----
@@ -204,6 +207,9 @@ struct Wheel {
   // ---- монитор ----
   const char        *name;
   uint32_t          brake_id;
+  uint32_t          brake_id_ms;
+  uint32_t          live_id;
+  uint32_t          live_seq;
   bool              moving_confirm;
 };
 
@@ -234,10 +240,10 @@ static void init_wheel(Wheel &wh, int pul, int dir, int ena, int opto,
   wh.dir_invert = inv;
   wh.enc_clk_pin = enc_clk; wh.enc_dt_pin = enc_dt;
 
-  wh.zero_step = 0; wh.calibrated = false;
+  wh.zero_step = 0; wh.calibrated = false; wh.homed_opto = false;
   wh.cal_state = CAL_IDLE; wh.cal_target = 0;
   wh.calib_running = false; wh.calib_error = false;
-  wh.drive_percent = 0; wh.servo_us = BLDC_NEUTRAL_US; wh.brake_active = false;
+  wh.drive_percent = 0; wh.servo_us = BLDC_NEUTRAL_US; wh.servo_value = 0; wh.brake_active = false;
   wh.last_drive_ms = 0;
   wh.rpm_x10 = 0; wh.tach_hz = 0;
   wh.enc_zero_ticks = 0; wh.enc_calibrated = false;
@@ -245,7 +251,7 @@ static void init_wheel(Wheel &wh, int pul, int dir, int ena, int opto,
   wh.enc_feedback_pending = false; wh.enc_hold_target_step = 0;
   wh.enc_hold_check_ms = 0;
   wh.name = nm;
-  wh.brake_id = 0; wh.moving_confirm = false;
+  wh.brake_id = 0; wh.brake_id_ms = 0; wh.live_id = 0; wh.live_seq = 0; wh.moving_confirm = false;
 }
 
 static void init_wheels() {
@@ -262,13 +268,12 @@ static void init_wheels() {
 bool encoders_enabled_global = false;
 uint8_t  serial_buf[SERIAL_LINE_CAPACITY];
 uint8_t  serial_len = 0;
+bool serial_discard = false;
 uint32_t serial_last_ms = 0;
 uint32_t last_fast_tlm_ms = 0;
 uint32_t last_full_tlm_ms = 0;
 uint32_t last_tach_sample_ms = 0;
 uint32_t brake_seq = 0;
-uint32_t live_id = 0;
-uint32_t live_seq = 0;
 uint32_t neutral_id = 0;
 bool     neutral_locked = false;
 
@@ -291,22 +296,59 @@ bool opto_active(Wheel& wh) { return digitalRead(wh.opto_pin) == LOW; }
 void set_brake(Wheel& wh, bool on) {
   wh.brake_active = on;
   digitalWrite(wh.brk_pin, on ? BLDC_BRAKE_ACTIVE : !BLDC_BRAKE_ACTIVE);
-  if (on) wh.servo.writeMicroseconds(BLDC_NEUTRAL_US);
+  if (on) {
+    wh.servo.writeMicroseconds(BLDC_NEUTRAL_US);
+    wh.servo_us = BLDC_NEUTRAL_US;
+    wh.servo_value = 0;
+  }
 }
 
 void set_drive(Wheel& wh, int percent) {
   percent = constrain(percent, -(int)DRIVE_MAX_PERCENT, (int)DRIVE_MAX_PERCENT);
+  int previous = wh.drive_percent;
   wh.drive_percent = percent;
   wh.last_drive_ms = millis();
-  if (percent == 0) { set_brake(wh, true); return; }
-  set_brake(wh, false);
+  if (percent == 0) {
+    wh.brake_id = 0; wh.brake_id_ms = 0;
+    wh.live_id = 0; wh.live_seq = 0;
+    set_brake(wh, true);
+    return;
+  }
+  wh.brake_id = 0;
   bool fwd = percent > 0;
   if (wh.dir_invert) fwd = !fwd;
+  if (previous && ((previous > 0) != (percent > 0))) {
+    set_brake(wh, true);
+    delayMicroseconds(100);
+  }
   digitalWrite(wh.bldc_dir_pin, fwd ? BLDC_DIR_FORWARD : !BLDC_DIR_FORWARD);
+  set_brake(wh, false);
   int us = BLDC_NEUTRAL_US + map(abs(percent), 0, 100, 0, 500);
   us = constrain(us, 1000, 2000);
   wh.servo.writeMicroseconds(us);
   wh.servo_us = us;
+  wh.servo_value = (uint8_t)map(us, 1500, 2000, 0, 180);
+}
+
+// v uses the same 0..150 Servo.write scale as the computer and fw26.
+// DIR is separate; a change of direction first applies the brake.
+void set_direct_drive(Wheel& wh, uint8_t value, bool forward) {
+  wh.live_id = 0; wh.live_seq = 0;
+  if (!value) { set_drive(wh, 0); return; }
+  int percent = ((int)value * 100 + 90) / 180;
+  if (!forward) percent = -percent;
+  if (wh.drive_percent && ((wh.drive_percent > 0) != (percent > 0))) {
+    set_brake(wh, true);
+    delayMicroseconds(100);
+  }
+  bool fwd = forward != wh.dir_invert;
+  digitalWrite(wh.bldc_dir_pin, fwd ? BLDC_DIR_FORWARD : !BLDC_DIR_FORWARD);
+  set_brake(wh, false);
+  wh.servo.write(value);
+  wh.servo_value = value;
+  wh.drive_percent = percent;
+  wh.last_drive_ms = millis();
+  wh.brake_id = 0;
 }
 
 // ======================== ОБРАБОТЧИКИ ПРЕРЫВАНИЙ ==========================
@@ -407,6 +449,15 @@ void halt_steer(Wheel& wh) {
   for (uint8_t i = 0; i < 30 && digitalRead(wh.pul_pin); ++i) delayMicroseconds(10);
 }
 
+void cancel_steering(Wheel& wh) {
+  halt_steer(wh);
+  if (wh.calib_running) wh.calib_error = 4;
+  wh.calib_running = false;
+  wh.cal_state = CAL_IDLE;
+  wh.enc_feedback_pending = false;
+  wh.enc_hold = false;
+}
+
 void start_steer(Wheel& wh, int32_t target, uint16_t period_us, uint8_t watch) {
   halt_steer(wh);
   int8_t dir = (target >= wh.step) ? 1 : -1;
@@ -442,10 +493,12 @@ void set_zero_here(Wheel& wh) {
   wh.zero_step = wh.step;
   interrupts();
   wh.calibrated = true;
+  wh.homed_opto = false;
+  wh.calib_error = 0;
 }
 
 void freewheel(Wheel& wh, bool unlock) {
-  halt_steer(wh);
+  cancel_steering(wh);
   if (unlock) set_drive(wh, 0); // снимаем тягу
   digitalWrite(wh.ena_pin, unlock ? !STEP_ENABLE_LEVEL : STEP_ENABLE_LEVEL);
 }
@@ -515,7 +568,16 @@ void cal_step(Wheel& wh, cal_state_t next, int32_t delta, uint16_t period, uint8
 
 void calibrate_tick(Wheel& wh) {
   if (!wh.calib_running) return;
-  if (wh.is_moving || !wh.opto_event) return;
+  if (wh.is_moving) return;
+  if (!wh.opto_event) {
+    // End of search without the expected edge: do not claim success or
+    // leave the channel calibrating forever.
+    wh.calib_running = false;
+    wh.calib_error = 1;
+    wh.calibrated = false;
+    wh.cal_state = CAL_IDLE;
+    return;
+  }
   wh.opto_event = false;
   int32_t hit = wh.opto_event_step;
   switch (wh.cal_state) {
@@ -536,6 +598,7 @@ void calibrate_tick(Wheel& wh) {
     case CAL_SLOW_MINUS: { // медленное срабатывание — ноль
       noInterrupts(); wh.zero_step = hit; interrupts();
       wh.calibrated = true;
+      wh.homed_opto = true;
       wh.calib_running = false;
       wh.calib_error = false;
       start_steer(wh, wh.zero_step, CALIB_STEP_PERIOD_US, OPTO_WATCH_NONE);
@@ -556,16 +619,37 @@ void start_calibration(Wheel& wh) {
 }
 
 // ======================== СЕРИАЛ =========================================
+// Serial.print of two long snapshots can block loop() for tens of ms and
+// overflow the Mega's 64-byte RX buffer. Queue complete lines and pump only
+// while hardware TX has space. Overflow drops a whole line, never a prefix.
+static char tx_buf[1024];
+static uint16_t tx_pos = 0, tx_len = 0;
+void tx_pump() {
+  while (tx_pos < tx_len && Serial.availableForWrite() > 0)
+    Serial.write((uint8_t)tx_buf[tx_pos++]);
+  if (tx_pos == tx_len) tx_pos = tx_len = 0;
+}
+bool tx_line(const char* text) {
+  size_t n = strlen(text);
+  if (tx_pos) {
+    memmove(tx_buf, tx_buf + tx_pos, tx_len - tx_pos);
+    tx_len -= tx_pos;
+    tx_pos = 0;
+  }
+  if (!n || n > sizeof(tx_buf) - tx_len) return false;
+  memcpy(tx_buf + tx_len, text, n);
+  tx_len += n;
+  tx_pump();
+  return true;
+}
 void mnote(const char* module_name, const char* text) {
-  Serial.print(F("# "));
-  if (module_name) { Serial.print(module_name); Serial.print(F(": ")); }
-  Serial.println(text);
+  char line[160];
+  int n = module_name ? snprintf(line, sizeof(line), "# %s: %s\r\n", module_name, text)
+                      : snprintf(line, sizeof(line), "# %s\r\n", text);
+  if (n > 0 && n < (int)sizeof(line)) tx_line(line);
 }
 
-// Быстрая нотация по имени колеса
-void wnote(Wheel& wh, const char* text) {
-  Serial.print(F("# ")); Serial.print(wh.name); Serial.print(F(": ")); Serial.println(text);
-}
+void wnote(Wheel& wh, const char* text) { mnote(wh.name, text); }
 
 bool is_mine(const char* tok) {
   return tok && (strcasecmp(tok, w[0].name)==0 || strcasecmp(tok, w[1].name)==0 || strcasecmp(tok,"ALL")==0);
@@ -576,6 +660,13 @@ Wheel* wheel_for(const char* tok) {
   if (strcasecmp(tok, w[0].name) == 0) return &w[0];
   if (strcasecmp(tok, w[1].name) == 0) return &w[1];
   return nullptr;
+}
+
+// A wheel name belonging to the other USB board must never become a
+// broadcast command or be interpreted as a numeric argument.
+bool is_wheel_name(const char* token) {
+  return token && (!strcasecmp(token, "FL") || !strcasecmp(token, "FR") ||
+                   !strcasecmp(token, "RL") || !strcasecmp(token, "RR"));
 }
 
 // ---- телеметрия ----
@@ -615,20 +706,20 @@ void send_tlm(Wheel& wh) {
     "sc_rpm=%u.%u sc_hz=%u sc_ppr=%u sc_count=%lu sc_recent=%u "
     "brake_id=%lu neutral_id=%lu neutral_lock=%u live_id=%lu live_seq=%lu t=%lu en=%ld",
     wh.name, deg_s, tgt_s, moving?1:0, wh.calibrated?1:0, calib_now?1:0, opto_hit?1:0,
-    wh.calibrated ? "opto" : "none", 0, (int)wh.drive_percent, (unsigned)FIRMWARE_PROTOCOL,
+    wh.calibrated ? (wh.homed_opto ? "opto" : "manual") : "none", (unsigned)wh.calib_error, (int)wh.drive_percent, (unsigned)FIRMWARE_PROTOCOL,
     enc_ready?1:0, enc_mode_on?1:0, enc_hold_on?1:0,
     (unsigned)DRIVE_MAX_PERCENT,
-    (unsigned)map(wh.servo_us, 1500, 2000, 0, 180),
-    (unsigned)map(wh.servo_us, 1500, 2000, 0, 1000),
+    (unsigned)wh.servo_value,
+    (unsigned)((uint32_t)wh.servo_value * 1000UL / 180UL),
     (unsigned)(rpm_x10/10), (unsigned)(rpm_x10%10), (unsigned)wh.tach_hz,
     (unsigned)TACH_EDGES_PER_REV, (unsigned long)edges,
     (wh.tach_has_edge && (micros() - wh.tach_last_edge_us < TACH_MAX_SILENCE_US))?1:0,
     (unsigned long)wh.brake_id, (unsigned long)neutral_id, neutral_locked?1:0,
-    (unsigned long)live_id, (unsigned long)live_seq, (unsigned long)millis(), (long)enc_c);
+    (unsigned long)wh.live_id, (unsigned long)wh.live_seq, (unsigned long)millis(), (long)enc_c);
   if (n < 0 || n >= (int)sizeof(line)-10) return;
   uint16_t crc = crc16(line, n);
   snprintf(line + n, sizeof(line) - n, " crc=%04X\r\n", (unsigned)crc);
-  Serial.print(line);
+  tx_line(line);
 }
 
 void send_fast_tlm(Wheel& wh) {
@@ -650,10 +741,11 @@ void send_fast_tlm(Wheel& wh) {
                   | (wh.is_moving?0x01:0)
                   | (wh.calibrated?0x02:0)
                   | (cal_now?0x04:0)
+                  | ((uint16_t)(wh.calib_error & 0x0F) << 8)
                   | (opto_hit?0x08:0)
                   | (enc_ready ? 0x80 : 0)
                   | (enc_on ? 0x1000 : 0)
-                  | (wh.calibrated?0x20:0)
+                  | (wh.calibrated && wh.homed_opto ? 0x20 : 0)
                   | (enc_h ? 0x8000 : 0);
   uint32_t edges = wh.tach_edges;
   interrupts();
@@ -683,22 +775,105 @@ void send_fast_tlm(Wheel& wh) {
       "@F %u %u %ld %ld %u %d %d %u %u %u %u %lu %u %lu %lu %u %lu %lu %lu %ld",
       (unsigned)FIRMWARE_PROTOCOL, (unsigned)role, (long)deg_c, (long)tgt_c,
       (unsigned)status, (int)wh.drive_percent, (int)DRIVE_MAX_PERCENT,
-      (unsigned)map(wh.servo_us, 1500, 2000, 0, 180),
+      (unsigned)wh.servo_value,
       (unsigned)wh.rpm_x10, (unsigned)wh.tach_hz, (unsigned)TACH_EDGES_PER_REV,
       (unsigned long)edges, (unsigned)(recent?1:0),
       (unsigned long)wh.brake_id, (unsigned long)neutral_id,
-      (unsigned)(neutral_locked?1:0), (unsigned long)live_id,
-      (unsigned long)live_seq, (unsigned long)millis(), (long)enc_c);
+      (unsigned)(neutral_locked?1:0), (unsigned long)wh.live_id,
+      (unsigned long)wh.live_seq, (unsigned long)millis(), (long)enc_c);
   if (n < 0 || n >= (int)sizeof(line) - 8) return;
   uint16_t crc = crc16(line, (uint16_t)n);
   snprintf(line + n, sizeof(line) - n, " %04X\r\n", (unsigned)crc);
-  Serial.print(line);
+  tx_line(line);
 }
 
 // ---- разбор команды ----
 void exec_local(Wheel& wh, const char* cmd, const char* args); // ниже
 
+// @C <ch1>|<ch2>|<board> <CRC16>. An empty slot is '-'. The board
+// command is mutually exclusive with wheel commands. Verify the entire packet
+// and both addresses before executing anything; never execute a partial frame.
+void handle_line(char* line);
+
+bool packet_integer(const char* text, long low, long high) {
+  if (!text || !*text) return false;
+  char* end = nullptr;
+  long value = strtol(text, &end, 10);
+  return end && !*end && value >= low && value <= high;
+}
+bool packet_angle(const char* text) {
+  if (!text || !*text) return false;
+  char* end = nullptr;
+  float value = strtod(text, &end);
+  return end && !*end && isfinite(value) && fabs(value) <= STEER_LIMIT_DEG;
+}
+
+bool valid_packet_command(const char* text, int channel) {
+  if (strcmp(text, "-") == 0) return true;
+  if (!*text || strlen(text) >= 80 || strchr(text, '|')) return false;
+  char copy[80]; strcpy(copy, text);
+  char* save = nullptr;
+  char* cmd = strtok_r(copy, " \t", &save);
+  char* a = strtok_r(nullptr, " \t", &save);
+  if (!cmd || cmd[0] == '@') return false;
+  if (channel < 2) {
+    if (!a || strcasecmp(a, w[channel].name)) return false;
+    a = strtok_r(nullptr, " \t", &save);
+  } else if (is_wheel_name(a)) return false;
+  char* b = strtok_r(nullptr, " \t", &save);
+  char* c = strtok_r(nullptr, " \t", &save);
+  char* d = strtok_r(nullptr, " \t", &save);
+  char* extra = strtok_r(nullptr, " \t", &save);
+  if (extra) return false;
+  if (!strcasecmp(cmd,"w")) return a && !b &&
+      (!strcasecmp(a,"zero") || !strcasecmp(a,"calib") || !strcasecmp(a,"k") || packet_angle(a));
+  if (!strcasecmp(cmd,"t")) return packet_integer(a, -DRIVE_MAX_PERCENT, DRIVE_MAX_PERCENT) && !b;
+  if (!strcasecmp(cmd,"v")) return packet_integer(a, 0, 150) && !c &&
+      (!b || !strcasecmp(b,"f") || !strcasecmp(b,"b"));
+  if (!strcasecmp(cmd,"u")) return channel < 2 && packet_integer(a, 0, 1) && !b;
+  if (!strcasecmp(cmd,"j")) return packet_integer(a, 1, 2147483646L) &&
+      packet_integer(b, 1, 2147483646L) && packet_integer(c, -DRIVE_MAX_PERCENT, DRIVE_MAX_PERCENT) &&
+      strtol(c, nullptr, 10) != 0 && packet_angle(d);
+  if (!strcasecmp(cmd,"b")) return (!a || packet_integer(a, 1, 2147483646L)) && !b;
+  if (!strcasecmp(cmd,"zq") || !strcasecmp(cmd,"zc")) return packet_integer(a, 1, 2147483646L) && !b;
+  if (!strcasecmp(cmd,"q")) return !a;
+  if (channel < 2) return false;
+  if (!strcasecmp(cmd,"em") || !strcasecmp(cmd,"eh") || !strcasecmp(cmd,"e"))
+    return packet_integer(a, 0, 1) && !b;
+  if (!strcasecmp(cmd,"s")) return a && !strcasecmp(a,"q") && !b;
+  return (!strcasecmp(cmd,"e0") || !strcasecmp(cmd,"e1") || !strcasecmp(cmd,"k") ||
+          !strcasecmp(cmd,"calib") || !strcasecmp(cmd,"z") || !strcasecmp(cmd,"zero") ||
+          !strcasecmp(cmd,"n") || !strcasecmp(cmd,"p") || !strcmp(cmd,"?") ||
+          !strcasecmp(cmd,"help")) && !a;
+}
+
+void handle_packet(char* line) {
+  char* end = strrchr(line, ' ');
+  if (!end || strlen(end + 1) != 4) return;
+  for (char* p = end + 1; *p; ++p)
+    if (!((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'F'))) return;
+  uint16_t expected = (uint16_t)strtoul(end + 1, nullptr, 16);
+  if (crc16(line, end - line) != expected) return;
+  *end = 0;
+  char* first = line + 3;
+  char* divider1 = strchr(first, '|');
+  if (!divider1) return;
+  *divider1 = 0;
+  char* second = divider1 + 1;
+  char* divider2 = strchr(second, '|');
+  if (!divider2 || strchr(divider2 + 1, '|')) return;
+  *divider2 = 0;
+  char* board = divider2 + 1;
+  if (!valid_packet_command(first, 0) || !valid_packet_command(second, 1) ||
+      !valid_packet_command(board, 2)) return;
+  if (strcmp(board, "-") && (strcmp(first, "-") || strcmp(second, "-"))) return;
+  if (strcmp(first, "-")) handle_line(first);
+  if (strcmp(second, "-")) handle_line(second);
+  if (strcmp(board, "-")) handle_line(board);
+}
+
 void handle_line(char* line) {
+  if (strncmp(line, "@C ", 3) == 0) { handle_packet(line); return; }
   // разбить: команда + аргументы
   static char work[SERIAL_LINE_CAPACITY];
   strncpy(work, line, sizeof(work)-1);
@@ -707,20 +882,9 @@ void handle_line(char* line) {
   char* cmd = strtok_r(work, " \t\r\n", &save);
   if (!cmd) return;
 
-  // ? / help
-  if (strcasecmp(cmd, "?")==0 || strcasecmp(cmd,"help")==0) {
-    Serial.print(F("# MODULE "));
-    Serial.print(MODULE_TYPE==FRONT ? "FRONT" : "REAR");
-    Serial.print(F(" fw ")); Serial.print(FIRMWARE_PROTOCOL);
-    Serial.print(F(" (")); Serial.print(w[0].name); Serial.print('+'); Serial.print(w[1].name);
-    Serial.println(F("): w <name> deg | t <name> % | b | k | q | z | s q | n | u <name> 0|1 | e0|1 | em 0|1 | eh 0|1"));
-    return;
-  }
-  // p — пинг
-  if (strcasecmp(cmd,"p")==0) {
-    Serial.print(F("# MODULE fw")); Serial.print(FIRMWARE_PROTOCOL);
-    Serial.print(' '); Serial.print(w[0].name); Serial.print('+'); Serial.print(w[1].name);
-    Serial.println(F(" dual USB"));
+  // Human-readable help is queued too, so it cannot corrupt telemetry.
+  if (strcasecmp(cmd, "?")==0 || strcasecmp(cmd,"help")==0 || strcasecmp(cmd,"p")==0) {
+    mnote("MODULE", "w/t/v/u/j; b; k; q; e1; em; eh; fw35 packet protocol");
     return;
   }
   // e0/e1 — физически подключить/отключить энкодеры (прерывания).
@@ -740,15 +904,14 @@ void handle_line(char* line) {
       w[i].enc_feedback_pending = false;
       w[i].enc_zero_ticks = 0;
     }
-    Serial.print(F("# MODULE: энкодеры "));
-    Serial.println(on ? F("ON (em=0 по умолчанию)") : F("OFF"));
+    mnote("MODULE", on ? "энкодеры ON" : "энкодеры OFF");
     return;
   }
   // em 0|1 — режим доводки по энкодеру (работает только при e1).
   if (strcasecmp(cmd,"em")==0) {
     char* a = strtok_r(nullptr," \t",&save);
-    if (!a || (a[0]!='0' && a[0]!='1')) { Serial.println(F("# Шаблон: em 0|1")); return; }
-    if (!encoders_enabled_global) { Serial.println(F("# Сначала e1: энкодеры выключены")); return; }
+    if (!a || (a[0]!='0' && a[0]!='1')) { mnote(nullptr, "Шаблон: em 0|1"); return; }
+    if (!encoders_enabled_global) { mnote(nullptr, "Сначала e1: энкодеры выключены"); return; }
     bool on = (a[0]=='1');
     for (uint8_t i=0; i<2; ++i) {
       w[i].enc_mode = on;
@@ -756,24 +919,22 @@ void handle_line(char* line) {
       w[i].enc_feedback_pending = false;
       if (!on) halt_steer(w[i]);
     }
-    Serial.print(F("# Энкодер: доводка "));
-    Serial.println(on ? F("ON (q для калибровки нуля)") : F("OFF (только шаги)"));
+    mnote("Энкодер", on ? "доводка ON" : "доводка OFF");
     return;
   }
   // eh 0|1 — активное непрерывное удержание по энкодеру
   if (strcasecmp(cmd,"eh")==0) {
     char* a = strtok_r(nullptr," \t",&save);
-    if (!a || (a[0]!='0' && a[0]!='1')) { Serial.println(F("# Шаблон: eh 0|1")); return; }
-    if (!encoders_enabled_global) { Serial.println(F("# Сначала e1")); return; }
+    if (!a || (a[0]!='0' && a[0]!='1')) { mnote(nullptr, "Шаблон: eh 0|1"); return; }
+    if (!encoders_enabled_global) { mnote(nullptr, "Сначала e1"); return; }
     bool on = (a[0]=='1');
     for (uint8_t i=0; i<2; ++i) {
-      if (on && !w[i].enc_mode) { Serial.println(F("# Сначала em 1")); return; }
+      if (on && !w[i].enc_mode) { mnote(nullptr, "Сначала em 1"); return; }
       w[i].enc_hold = on;
       w[i].enc_hold_target_step = w[i].target_step;
       w[i].enc_hold_check_ms = millis() + 200;
     }
-    Serial.print(F("# Энкодер: удержание "));
-    Serial.println(on ? F("ON") : F("OFF"));
+    mnote("Энкодер", on ? "удержание ON" : "удержание OFF");
     return;
   }
   // b — тормоз (b [COL] [id]). Без COL — тормозит оба колеса на этом порту.
@@ -788,6 +949,7 @@ void handle_line(char* line) {
         char* id_s = strtok_r(nullptr," \t",&save);
         id = id_s ? strtoul(id_s,nullptr,10) : 0;
       } else {
+        if (is_wheel_name(a1)) return;
         // Не имя колеса — значит это brake_id (как в «b 7»).
         id = strtoul(a1,nullptr,10);
         for (uint8_t i=0; i<2; ++i) target[nt++]=&w[i];
@@ -796,10 +958,14 @@ void handle_line(char* line) {
       for (uint8_t i=0; i<2; ++i) target[nt++]=&w[i];
     }
     for (uint8_t i=0; i<nt; ++i) {
+      cancel_steering(*target[i]); set_drive(*target[i], 0);
       target[i]->brake_id = id;
-      halt_steer(*target[i]); set_drive(*target[i], 0);
+      target[i]->brake_id_ms = millis();
     }
-    if (nt == 2) brake_seq = id;
+    if (nt == 2) {
+      brake_seq = id;
+      if (id) { neutral_id = 0; neutral_locked = false; }
+    }
     return;
   }
   // z — останов (z [COL]); без COL — оба колеса.
@@ -807,22 +973,23 @@ void handle_line(char* line) {
     char* a1 = strtok_r(nullptr," \t",&save);
     if (a1) {
       Wheel* wh = wheel_for(a1);
-      if (wh) { halt_steer(*wh); set_drive(*wh,0); return; }
+      if (wh) { cancel_steering(*wh); set_drive(*wh,0); return; }
+      if (is_wheel_name(a1)) return;
     }
-    for (uint8_t i=0; i<2; ++i) { halt_steer(w[i]); set_drive(w[i],0); }
+    for (uint8_t i=0; i<2; ++i) { cancel_steering(w[i]); set_drive(w[i],0); }
     return;
   }
-  // n — нейтраль (ставим тормоз, флаг)
+  // Legacy neutral is only a STOP; it must not leave an unrecoverable lock.
   if (strcasecmp(cmd,"n")==0) {
-    neutral_id = millis(); neutral_locked = true;
-    for (uint8_t i=0; i<2; ++i) set_drive(w[i], 0);
+    neutral_id = 0; neutral_locked = false;
+    for (uint8_t i=0; i<2; ++i) { cancel_steering(w[i]); set_drive(w[i], 0); }
     return;
   }
   // s q — остановить руление
   if (strcasecmp(cmd,"s")==0) {
     char* a = strtok_r(nullptr," \t",&save);
     if (a && strcasecmp(a,"q")==0) {
-      for (uint8_t i=0; i<2; ++i) halt_steer(w[i]);
+      for (uint8_t i=0; i<2; ++i) cancel_steering(w[i]);
     }
     return;
   }
@@ -838,12 +1005,13 @@ void handle_line(char* line) {
     wnote(w[0], "Калибровка запущена");
     return;
   }
-  // q — калибровка энкодера (при em=1) или программный ноль шага (em=0).
-  // Можно и адресно: q FL
+  // q — ноль энкодера только после калибровки руля и при em=1.
+  // Ручной ноль шаговика задаётся отдельно командой w <колесо> zero.
   if (strcasecmp(cmd,"q")==0) {
     Wheel* tgt = nullptr;
     char* a1 = strtok_r(nullptr," \t",&save);
     if (a1) tgt = wheel_for(a1);
+    if (a1 && !tgt) return;
     Wheel* list[2]; uint8_t n = 0;
     if (tgt) list[n++]=tgt;
     else { list[n++]=&w[0]; list[n++]=&w[1]; }
@@ -854,8 +1022,7 @@ void handle_line(char* line) {
         enc_calibrate_zero(wh);
         wnote(wh, "ноль энкодера задан");
       } else {
-        set_zero_here(wh);
-        wnote(wh, "программный ноль");
+        wnote(wh, "q требует включённый режим энкодера и оптический ноль");
       }
     }
     return;
@@ -866,40 +1033,55 @@ void handle_line(char* line) {
   char* arg1 = strtok_r(nullptr," \t",&save);
   if (arg1) {
     target = wheel_for(arg1);
+    if (!target && is_wheel_name(arg1)) return;
     if (target) arg1 = strtok_r(nullptr," \t",&save); // имя колеса съели
   }
   if (strcasecmp(cmd,"w")==0) {
+    if (strtok_r(nullptr," \t",&save)) return;
     if (target) { exec_local(*target,"w",arg1?arg1:""); return; }
     // Без имени — локальная команда w (в старой прошивке это свой модуль).
     // Но у нас два модуля — без имени применяем к обоим.
     for (uint8_t i=0; i<2; ++i) exec_local(w[i],"w",arg1?arg1:"");
     return;
   }
-  if (strcasecmp(cmd,"t")==0 || strcasecmp(cmd,"v")==0) {
-    // "t" — процент тяги, "v" — прямое значение servo.write. На fw30+ двойного
-    // модуля они делят парсер в exec_local: подставляем реальную команду.
-    const char* actual = (strcasecmp(cmd,"v")==0) ? "v" : "t";
-    if (target) { exec_local(*target, actual, arg1?arg1:""); return; }
-    for (uint8_t i=0; i<2; ++i) exec_local(w[i], actual, arg1?arg1:"");
+  if (strcasecmp(cmd,"t")==0) {
+    char* extra = strtok_r(nullptr," \t",&save);
+    const char* value = extra ? "" : (arg1 ? arg1 : "");
+    if (target) { exec_local(*target, "t", value); return; }
+    for (uint8_t i=0; i<2; ++i) exec_local(w[i], "t", value);
     return;
   }
-  if (strcasecmp(cmd,"u")==0) {
+  if (strcasecmp(cmd,"v")==0) {
+    char* dir = strtok_r(nullptr," \t",&save);
+    char* extra = strtok_r(nullptr," \t",&save);
+    char* end = nullptr;
+    long value = arg1 ? strtol(arg1, &end, 10) : -1;
+    bool valid = arg1 && *arg1 && end && !*end && value >= 0 && value <= 150 &&
+                 !extra && (!dir || !strcasecmp(dir,"f") || !strcasecmp(dir,"b"));
+    bool forward = !dir || !strcasecmp(dir,"f");
     if (target) {
-      bool unlock = arg1 && (arg1[0]=='1');
-      freewheel(*target, unlock);
-      Serial.print(F("# ")); Serial.print(target->name);
-      Serial.println(unlock ? F(" свободен") : F(" заблокирован"));
+      if (valid) set_direct_drive(*target, (uint8_t)value, forward);
+      else set_drive(*target, 0);
+    } else {
+      for (uint8_t i=0; i<2; ++i) {
+        if (valid) set_direct_drive(w[i], (uint8_t)value, forward);
+        else set_drive(w[i], 0);
+      }
     }
     return;
   }
-  // zq [COL] <id> — запрос полного нуля, ACK форматом @Z (fw23+).
-  // На fw30+ без потенциометров это запуск калибровки оптодатчиком и быстрый
-  // ответ «калибровка начата/выполнена» (status=1), чтобы сервер не висел.
+  if (strcasecmp(cmd,"u")==0) {
+    if (target && arg1 && (!strcmp(arg1, "0") || !strcmp(arg1, "1")) &&
+        !strtok_r(nullptr," \t",&save)) {
+      bool unlock = arg1[0]=='1';
+      freewheel(*target, unlock);
+      wnote(*target, unlock ? "свободен" : "заблокирован");
+    }
+    return;
+  }
+  // This board has no durable full-zero storage protocol.  Never pretend
+  // that zq/zc saved an offset or start unexpected calibration instead.
   if (strcasecmp(cmd,"zq")==0 || strcasecmp(cmd,"zc")==0) {
-    // Общий разбор выше («Команды с опциональным именем колеса») уже съел
-    // имя колеса в target и оставил id в arg1. Повторный strtok_r здесь
-    // возвращал NULL — токены были израсходованы, id всегда оказывался 0 и
-    // условие id > 0 не выполнялось: сервер ждал @Z-ACK, которого не было.
     Wheel* tgt = target;
     char* id_s = arg1;
     long id = id_s ? atol(id_s) : 0;
@@ -908,57 +1090,73 @@ void handle_line(char* line) {
       if (tgt) list[n++]=tgt;
       else { list[n++]=&w[0]; list[n++]=&w[1]; }
       for (uint8_t i=0;i<n;++i) {
-        list[i]->calibrated = false;
-        start_calibration(*list[i]);
         // Роль: FL=1, FR=2, RL=3, RR=4 (как в MODULE_NAMES сервера).
         uint8_t role = (strcasecmp(list[i]->name,"FL")==0)?1
                      : (strcasecmp(list[i]->name,"FR")==0)?2
                      : (strcasecmp(list[i]->name,"RL")==0)?3 : 4;
         char line[96];
-        int32_t sfz = list[i]->step - list[i]->zero_step;
+        int32_t sfz = 0;
         int m = snprintf(line, sizeof(line),
             "@Z %u %u %ld %d %ld %ld",
             (unsigned)FIRMWARE_PROTOCOL, role, id,
-            1 /*status: started*/,
+            6 /* storage/operation unsupported: fail closed */,
             (long)sfz,
             (long)sfz);
         if (m > 0 && m < (int)sizeof(line)-8) {
           uint16_t crc = crc16(line, m);
           snprintf(line + m, sizeof(line) - m, " %04X\r\n", (unsigned)crc);
-          Serial.print(line);
+          tx_line(line);
         }
       }
     }
     return;
   }
-  // j brake_id seq percent angle — живая тяга на все колёса (у нас — в цикле)
+  // Live heartbeats may only resume from a recent tagged STOP.  An old or
+  // reordered packet cannot reactivate a wheel after STOP or watchdog.
   if (strcasecmp(cmd,"j")==0) {
-    char *bid_s, *seq_s, *pct_s, *ang_s;
-    uint32_t bid=0; uint32_t seq=0; int pct=0; float ang=0;
-    if (target) {
-      // j FL bid seq pct ang — с адресом
-      bid_s = arg1; seq_s = strtok_r(nullptr," \t",&save);
-      pct_s = strtok_r(nullptr," \t",&save); ang_s = strtok_r(nullptr," \t",&save);
-    } else {
-      bid_s = arg1; seq_s = strtok_r(nullptr," \t",&save);
-      pct_s = strtok_r(nullptr," \t",&save); ang_s = strtok_r(nullptr," \t",&save);
-    }
-    bid = bid_s?strtoul(bid_s,nullptr,10):0;
-    seq = seq_s?strtoul(seq_s,nullptr,10):0;
-    pct = pct_s?atoi(pct_s):0;
-    ang = ang_s?atof(ang_s):0;
-    live_id = bid; live_seq = seq;
+    char* bid_s = arg1;
+    char* seq_s = strtok_r(nullptr," \t",&save);
+    char* pct_s = strtok_r(nullptr," \t",&save);
+    char* ang_s = strtok_r(nullptr," \t",&save);
+    char* extra = strtok_r(nullptr," \t",&save);
+    char *be=nullptr, *se=nullptr, *pe=nullptr, *ae=nullptr;
+    long bid = bid_s ? strtol(bid_s, &be, 10) : 0;
+    long seq = seq_s ? strtol(seq_s, &se, 10) : 0;
+    long pct = pct_s ? strtol(pct_s, &pe, 10) : 0;
+    float ang = ang_s ? strtod(ang_s, &ae) : 0;
+    bool valid = bid_s && *bid_s && be && !*be && bid > 0 && bid < 2147483647L &&
+                 seq_s && *seq_s && se && !*se && seq > 0 && seq < 2147483647L &&
+                 pct_s && *pct_s && pe && !*pe && pct &&
+                 pct >= -DRIVE_MAX_PERCENT && pct <= DRIVE_MAX_PERCENT &&
+                 ang_s && *ang_s && ae && !*ae && isfinite(ang) && fabs(ang) <= STEER_LIMIT_DEG && !extra;
     Wheel* list[2] = {target, target};
     uint8_t n = 1;
     if (!target) { list[0]=&w[0]; list[1]=&w[1]; n=2; }
     for (uint8_t i=0; i<n; ++i) {
       Wheel& wh = *list[i];
-      wh.brake_id = bid;
-      if (pct == 0) { set_drive(wh, 0); halt_steer(wh); }
-      else {
-        steer_deg(wh, ang);
-        set_drive(wh, pct);
+      if (!valid || !wh.calibrated || wh.calib_running) {
+        cancel_steering(wh); set_drive(wh, 0); continue;
       }
+      if (!wh.live_id) {
+        int32_t pos; noInterrupts(); pos = wh.step; interrupts();
+        if (wh.brake_id != (uint32_t)bid || millis() - wh.brake_id_ms > 6000UL ||
+            wh.drive_percent || wh.is_moving ||
+            (wh.enc_mode && wh.enc_calibrated && wh.enc_feedback_pending) ||
+            labs((long)(wh.zero_step + deg_to_steps(ang) - pos)) > deg_to_steps(1.5f)) {
+          cancel_steering(wh); set_drive(wh, 0); continue;
+        }
+        wh.live_id = (uint32_t)bid;
+      } else {
+        if (wh.live_id != (uint32_t)bid || millis() - wh.last_drive_ms > DRIVE_HEARTBEAT_MS ||
+            !wh.drive_percent || ((pct > 0) != (wh.drive_percent > 0))) {
+          cancel_steering(wh); set_drive(wh, 0); continue;
+        }
+        if ((uint32_t)seq <= wh.live_seq) continue;
+      }
+      wh.live_seq = (uint32_t)seq;
+      int32_t desired = wh.zero_step + deg_to_steps(ang);
+      if (desired != wh.target_step) steer_deg(wh, ang);
+      set_drive(wh, (int)pct);
     }
     return;
   }
@@ -971,15 +1169,21 @@ void exec_local(Wheel& wh, const char* cmd, const char* args) {
     if (strcasecmp(args,"calib")==0 || strcasecmp(args,"k")==0) {
       wh.calibrated = false; wh.enc_calibrated = false; start_calibration(wh); return;
     }
-    float deg = atof(args);
+    char* end = nullptr;
+    float deg = strtod(args, &end);
+    if (!end || *end || !isfinite(deg) || fabs(deg) > STEER_LIMIT_DEG) return;
     steer_deg(wh, deg);
     return;
   }
-  if (strcasecmp(cmd,"t")==0 || strcasecmp(cmd,"v")==0) {
-    if (!args || !*args) { set_drive(wh,0); return; }
-    // direction suffix f/b for 'v' is ignored (dir is in sign)
-    int pct = atoi(args);
-    set_drive(wh, pct);
+  if (strcasecmp(cmd,"t")==0) {
+    wh.live_id = 0; wh.live_seq = 0;
+    char* end = nullptr;
+    long pct = args && *args ? strtol(args, &end, 10) : 0;
+    if (!args || !*args || !end || *end || pct < -DRIVE_MAX_PERCENT || pct > DRIVE_MAX_PERCENT) {
+      set_drive(wh, 0);
+      return;
+    }
+    set_drive(wh, (int)pct);
     return;
   }
 }
@@ -1004,8 +1208,10 @@ void update_tach() {
 void check_watchdog() {
   uint32_t now = millis();
   for (uint8_t i=0; i<2; ++i) {
-    if (w[i].drive_percent != 0 && now - w[i].last_drive_ms > DRIVE_HEARTBEAT_MS)
+    if (w[i].drive_percent != 0 && now - w[i].last_drive_ms > DRIVE_HEARTBEAT_MS) {
+      if (w[i].live_id) cancel_steering(w[i]);
       set_drive(w[i], 0);
+    }
   }
 }
 
@@ -1054,19 +1260,32 @@ void loop() {
   uint32_t now = millis();
 
   // чтение сериал
-  if ((serial_len>0) && now - serial_last_ms > SERIAL_LINE_TIMEOUT_MS) { serial_len = 0; }
+  // A truncated or overlong command must never become a valid prefix or tail.
+  if (serial_len > 0 && now - serial_last_ms > SERIAL_LINE_TIMEOUT_MS) {
+    serial_len = 0;
+    serial_discard = true;
+  }
   while (Serial.available()) {
     char ch = Serial.read();
     if (ch=='\n' || ch=='\r') {
-      if (serial_len>0) {
+      if (!serial_discard && serial_len>0) {
         serial_buf[serial_len]=0;
-        handle_line((char*)serial_buf);
-        serial_len=0;
+        // Only a checked packet may move a fw34 board. Unchecked emergency
+        // STOP remains available for older controllers and service recovery.
+        char* line = (char*)serial_buf;
+        if (strncmp(line, "@C ", 3) == 0 || strcmp(line, "b") == 0 || strcmp(line, "s q") == 0)
+          handle_line(line);
       }
-    } else if (serial_len < sizeof(serial_buf)-1) serial_buf[serial_len++] = ch;
+      serial_len=0;
+      serial_discard=false;
+    } else if (!serial_discard) {
+      if (serial_len < sizeof(serial_buf)-1) serial_buf[serial_len++] = ch;
+      else { serial_len = 0; serial_discard = true; }
+    }
     serial_last_ms = now;
   }
 
+  tx_pump();
   check_watchdog();
 
   // калибровка

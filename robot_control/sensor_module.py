@@ -38,9 +38,10 @@ from typing import Any, Callable, Iterable
 #: 4 — концевик отсека убран (D8 не подключён): нет поля ``door=`` и кадра
 #:     ``kind=door``, запрета движения по двери тоже нет.
 #: 5 — физический концевик D42 (doorclosed=), UID до 10 байт.
-SENSOR_PROTOCOL = 5
+#: 6 — GY-87 лицом вверх, оси x/y/z без переворота.
+SENSOR_PROTOCOL = 6
 # D8 из fw3 — не датчик D42; для старых плат положение двери неизвестно.
-SENSOR_PROTOCOLS = (3, 4, 5)
+SENSOR_PROTOCOLS = (3, 4, 5, 6)
 
 TELEMETRY_PREFIX = "@S "
 CARD_PREFIX = "@CARD "
@@ -750,11 +751,12 @@ class SensorModule:
     def compass(self) -> dict[str, Any]:
         """Короткий снимок для карты лидара: курс и замок отсека."""
         state = self.state()
+        valid = state["ok"] and state.get("protocol") == 6 and not (state.get("errorsMask", 0) & 3)
         return {
-            "ok": state["ok"],
-            "heading": state["heading"],
-            "pitch": state["pitch"],
-            "roll": state["roll"],
+            "ok": valid,
+            "heading": state["heading"] if valid else None,
+            "pitch": state["pitch"] if valid else None,
+            "roll": state["roll"] if valid else None,
             "port": state["port"],
             "ageMs": state["ageMs"],
             "stale": state["stale"],

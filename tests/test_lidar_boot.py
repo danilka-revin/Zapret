@@ -207,3 +207,23 @@ def test_watchdog_never_starts_inside_a_test_run(monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     assert lidar_boot.in_tests() is True
     assert lidar_boot.start(FakeManager()) is None
+
+
+def test_serial_worker_restarts_after_crash_and_unexpected_exit(monkeypatch):
+    from robot_control.lidar import LidarManager
+    from robot_control import lidar
+    manager = LidarManager()
+    attempts = []
+
+    def worker():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError('temporary driver error')
+        if len(attempts) == 3:
+            manager._stop = True
+
+    monkeypatch.setattr(manager, '_serial_worker', worker)
+    monkeypatch.setattr(lidar.time, 'sleep', lambda _: None)
+    manager._supervise_serial_worker()
+    assert len(attempts) == 3
+    assert manager._stop

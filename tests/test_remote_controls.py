@@ -449,3 +449,36 @@ def test_remote_printer_requires_auth_and_csrf_and_only_forwards_fixed_routes(cl
     page = client.get('/battery')
     assert page.status_code == 200 and 'id="receipt-panel"' in page.text
     assert client.get('/receipt.js').status_code == 200 and client.get('/receipt.css').status_code == 200
+
+
+def test_remote_control_reaches_onboard_over_real_local_http(client, operator, kiosk_client, monkeypatch):
+    """Real TCP between pульт and kiosk; Motors is a safe hardware stand-in."""
+    import threading
+    from werkzeug.serving import make_server
+
+    motor = Motors()
+    kiosk_client.application.extensions['rc_slam'].source = motor
+    server = make_server('127.0.0.1', 0, kiosk_client.application, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv('RC_SLAM_PEER_URL', f'http://127.0.0.1:{server.server_port}/api/kiosk_state')
+    try:
+        assert client.get('/controls').status_code == 302
+        login(client)
+        assert client.get('/controls').status_code == 200
+        for role in ('FL', 'FR', 'RL', 'RR'):
+            response = client.post('/api/control/steer', json={'module': role, 'angle': 5},
+                                   headers=headers(client))
+            assert response.status_code == 200, response.json
+            assert motor.calls[-1] == ('steer', role, 5)
+            response = client.post('/api/control/drive', json={'module': role, 'percent': 3},
+                                   headers=headers(client, 'drive'))
+            assert response.status_code == 200, response.json
+            assert motor.calls[-1] == ('drive', role, 3)
+        stop = client.post('/api/control/drive', json={'percent': 0}, headers=headers(client, 'drive'))
+        assert stop.status_code == 200 and motor.calls[-1] == ('drive', 0)
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+    response = client.post('/api/control/drive', json={'percent': 3}, headers=headers(client, 'drive'))
+    assert response.status_code == 503

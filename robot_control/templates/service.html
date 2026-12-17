@@ -27,7 +27,7 @@
 <script>
 (function(){
   const THEMES = [
-    {id:'bw',       name:'Чёрно-белый',   hint:'как на киоске',      accent:'#ffffff', bg:'#070709', panel:'#141416'},
+    {id:'red',      name:'Чёрно-красный', hint:'как на главной',    accent:'#c0505a', bg:'#000000', panel:'#101012'},
     {id:'rus',      name:'BULKA_v1',      hint:'оригинал лайм',      accent:'#9fe36b', bg:'#070d0a', panel:'#12201a'},
     {id:'lavender', name:'Lavender',      hint:'WEB TACTICS',        accent:'#c9b3ff', bg:'#0a0a14', panel:'#181826'},
     {id:'ocean',    name:'Ocean',         hint:'голубой',            accent:'#4fc3f7', bg:'#061018', panel:'#122636'},
@@ -50,7 +50,7 @@
   ];
   const grid = document.getElementById('service-themes');
   function current(){
-    try{ return localStorage.getItem('kiosk_theme') || localStorage.getItem('rc_theme') || 'bw'; }catch(e){ return 'bw'; }
+    try{ const id = localStorage.getItem('kiosk_theme') || localStorage.getItem('rc_theme') || 'red'; return id === 'bw' ? 'red' : id; }catch(e){ return 'red'; }
   }
   function render(){
     const cur = current();

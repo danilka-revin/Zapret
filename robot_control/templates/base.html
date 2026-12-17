@@ -68,7 +68,7 @@
   <script>
   (function(){
     const THEMES = [
-      {id:'bw', accent:'#ffffff', bg:'#070709', panel:'#141416'},
+      {id:'red', accent:'#c0505a', bg:'#000000', panel:'#101012'},
       {id:'rus', accent:'#9fe36b', bg:'#070d0a', panel:'#12201a'},
       {id:'lavender', accent:'#c9b3ff', bg:'#0a0a14', panel:'#181826'},
       {id:'ocean', accent:'#4fc3f7', bg:'#061018', panel:'#122636'},
@@ -91,7 +91,8 @@
     ];
     const IDS = THEMES.map(t=>t.id);
     function applyTheme(id){
-      if (!IDS.includes(id)) id = "bw";
+      if (id === "bw") id = "red"; // legacy default shared with the kiosk
+      if (!IDS.includes(id)) id = "red";
       document.body.setAttribute("data-theme", id);
       try{ localStorage.setItem("kiosk_theme", id); localStorage.setItem("rc_theme", id);}catch(e){}
       document.querySelectorAll('.sidebar-theme-btn').forEach(b=>{
@@ -99,15 +100,15 @@
       });
     }
     try{
-      const saved = localStorage.getItem("kiosk_theme") || localStorage.getItem("rc_theme") || "bw";
+      const saved = localStorage.getItem("kiosk_theme") || localStorage.getItem("rc_theme") || "red";
       applyTheme(saved);
-    }catch(e){ applyTheme("bw"); }
+    }catch(e){ applyTheme("red"); }
     window.RCTheme = { apply: applyTheme, all: IDS, themes: THEMES };
     function renderSidebarThemes(){
       const cont = document.getElementById('sidebar-themes');
       if (!cont) return;
       cont.innerHTML = '';
-      const cur = document.body.getAttribute('data-theme') || 'bw';
+      const cur = document.body.getAttribute('data-theme') || 'red';
       THEMES.forEach(th=>{
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -141,8 +142,8 @@
     }
     window.addEventListener('storage', (e)=>{
       if (e.key==='kiosk_theme' || e.key==='rc_theme') {
-        const id = e.newValue || 'bw';
-        document.body.setAttribute('data-theme', id);
+        const id = e.newValue === 'bw' ? 'red' : (e.newValue || 'red');
+        document.body.setAttribute('data-theme', IDS.includes(id) ? id : 'red');
         renderSidebarThemes();
       }
     });

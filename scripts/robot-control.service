@@ -38,7 +38,8 @@ RestartSec=3
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
+# Проект может быть установлен в домашнем каталоге пользователя.
+ProtectHome=read-only
 # Нужна запись в .git/ и файлы проекта для fast-forward-обновления из панели.
 ReadWritePaths=/opt/robot-control
 

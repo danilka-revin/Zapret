@@ -685,6 +685,7 @@ class _WheelLink:
         self.module = None               # первое опознанное колесо (совместимость)
         self.modules = set()             # все колёса на этом порту
         self.dual_firmware = False       # признак двухканальной прошивки fw30+
+        self.paired_commands = False      # fw34+: CRC-protected two-channel packets
         #: Уже отправляли «e1» (включить прерывания KY-040) на этом порту.
         self.encoders_attached = False
         self.legacy_wheel = False        # wheel protocol without a checked role
@@ -1004,7 +1005,7 @@ class MasterSource:
         except Exception:                     # noqa: BLE001 — битые байты не команда
             return None
         parts = text.split()
-        if len(parts) >= 2 and parts[0].lower() in ("w", "t", "u", "j", "zq", "v", "b", "m"):
+        if len(parts) >= 2 and parts[0].lower() in ("w", "t", "u", "j", "zq", "zc", "q", "v", "b", "m"):
             token = parts[1].upper()
             if token in MODULE_TITLES:
                 return token
@@ -1047,6 +1048,12 @@ class MasterSource:
                     return {"ok": False, "reason": "neutral_locked"}
                 if not self.serial_ready.is_set():
                     return {"ok": False, "reason": "serial_unavailable"}
+                with self.lock:
+                    dual = any((entry[0].get("firmware") or 0) >= 30
+                               for entry in self.frames.values() if entry)
+                if dual:
+                    # fw30–35 do not implement durable zq/zc EEPROM semantics.
+                    return {"ok": False, "reason": "full_zero_not_supported"}
                 if getattr(self, "_full_zero_session", False):
                     return {"ok": False, "reason": "full_zero_active"}
                 self._full_zero_session = True
@@ -1598,7 +1605,10 @@ class MasterSource:
                 reason = "full_zero_active"
             elif entry is None or now - entry[1] >= self.DRIVE_STALE_S:
                 reason = "module_offline"
-            elif (entry[0].get("firmware") or 0) < DRIVE_DIRECT_FIRMWARE:
+            elif ((entry[0].get("firmware") or 0) < DRIVE_DIRECT_FIRMWARE or
+                  30 <= (entry[0].get("firmware") or 0) < 35):
+                # fw30–34 interpret v as a percentage and ignore the
+                # direction suffix; never send a backward request to them.
                 reason = "servo_firmware_required"
             else:
                 reason = None
@@ -2130,8 +2140,12 @@ class MasterSource:
         with self.lock:
             links = list((getattr(self, "links", None) or {}).values())
         for link in links:
-            if link.module == module:
-                self._filter_queue(link.commands, lambda command: not is_drive(command))
+            if module in (link.modules or ({link.module} if link.module else set())):
+                # Shared USB queues also contain commands for the other wheel.
+                self._filter_queue(link.commands, lambda command: (
+                    not is_drive(command) or
+                    (self._command_module(command) is not None and
+                     self._command_module(command) != module)))
 
     def inhibit_neutral_fault(self):
         """Неизвестная нейтраль после рестарта: блокировать движение и тормозить."""
@@ -2367,7 +2381,12 @@ class MasterSource:
                     if self._is_servo_value(routed):
                         # У каждого колеса своя очередь: старая скорость не
                         # должна задерживать или вытеснять новую.
-                        self._filter_queue(link.commands, lambda queued: not self._is_servo_value(queued))
+                        # On a dual board, coalescing a value for FR must not
+                        # erase the pending FL value (or a broadcast needed by FL).
+                        self._filter_queue(link.commands, lambda queued: (
+                            not self._is_servo_value(queued) or
+                            (getattr(link, "dual_firmware", False) and target is not None
+                             and self._command_module(queued) != target)))
                     link.commands.put_nowait(routed)
                 except queue.Full:
                     label = (next(iter(link.modules)) if link.modules else link.module) or "?"
@@ -2375,6 +2394,38 @@ class MasterSource:
                         "%s: очередь USB переполнена, команда «%s» не доставлена"
                         % (label, bytes(command).decode("ascii", "ignore").strip()),
                         time.time())
+
+    def _wire_link_command(self, link, command):
+        """Wrap each fw34 command in one CRC-protected packet for both channels."""
+        if not getattr(link, "paired_commands", False):
+            return command
+        modules = link.modules or ({link.module} if link.module else set())
+        if modules & {"FL", "FR"} and not modules & {"RL", "RR"}:
+            pair = ("FL", "FR")
+        elif modules & {"RL", "RR"} and not modules & {"FL", "FR"}:
+            pair = ("RL", "RR")
+        else:
+            raise ValueError("неопределённая пара колёс для пакета")
+        packets = []
+        for line in bytes(command).splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if len(line) >= 80 or b"|" in line or any(c < 32 or c > 126 for c in line):
+                raise ValueError("недопустимая команда колёс")
+            target = self._command_module(line)
+            if target is not None and target not in pair:
+                raise ValueError("команда адресована другой плате")
+            slots = [b"-", b"-", b"-"]
+            slots[pair.index(target) if target is not None else 2] = line
+            payload = b"@C " + b"|".join(slots)
+            packet = payload + (" %04X\n" % crc16(payload)).encode("ascii")
+            if len(packet) > 191:
+                raise ValueError("слишком длинный пакет колёс")
+            packets.append(packet)
+        wire = b"".join(packets)
+        deadline = getattr(command, "deadline", None)
+        return _ExpiringCommand(wire, deadline) if deadline is not None else wire
 
     @staticmethod
     def _write_link_command(dev, command):
@@ -2396,7 +2447,7 @@ class MasterSource:
             except queue.Empty:
                 return
             try:
-                self._write_link_command(dev, command)
+                self._write_link_command(dev, self._wire_link_command(link, command))
             finally:
                 link.commands.task_done()
 
@@ -2410,7 +2461,7 @@ class MasterSource:
                     continue
                 try:
                     if not link.writer_stop.is_set() and not self._stop:
-                        self._write_link_command(dev, command)
+                        self._write_link_command(dev, self._wire_link_command(link, command))
                 finally:
                     link.commands.task_done()
         except Exception as exc:  # noqa: BLE001 — reader will close and reconnect
@@ -2819,6 +2870,11 @@ class MasterSource:
                 # это не ошибка «роль изменилась», а нормальный режим.
                 if not is_dual and link.module and link.module != module:
                     fault = "%s: роль колеса изменилась %s → %s" % (link.path, link.module, module)
+                elif fw >= 34 and link.modules and not (link.modules | {module} <= {"FL", "FR"} or
+                                                        link.modules | {module} <= {"RL", "RR"}):
+                    fault = "%s: несовместимые роли каналов одной платы" % link.path
+                elif link.modules and getattr(link, "paired_commands", False) != (fw >= 34):
+                    fault = "%s: изменилась версия протокола на открытом порту" % link.path
                 elif link.legacy_wheel and fw >= 22:
                     fault = "%s: прошивка изменилась на открытом порту" % link.path
                 else:
@@ -2839,17 +2895,19 @@ class MasterSource:
                     # никогда не детектируется.
                     old_frame = self.frames.get(module)
                     link.dual_firmware = is_dual
+                    link.paired_commands = fw >= 34
                     if is_dual and not getattr(link, "encoders_attached", False):
                         # fw30 держит прерывания KY-040 выключенными до «e1»:
                         # без этого em/eh отвечают «Сначала e1» и «Режим
                         # энкодера» из UI никогда не включается. Шлём один раз
                         # на открытие порта — повторный e1 обнулил бы
                         # enc_calibrated вместе с уже найденным нулём.
-                        link.encoders_attached = True
                         try:
                             link.commands.put_nowait(b"e1\n")
                         except queue.Full:
-                            pass
+                            pass  # retry on the next valid frame
+                        else:
+                            link.encoders_attached = True
                     link.modules.add(module)
                     if link.module is None:
                         link.module = module  # совместимость со старым кодом
@@ -3088,6 +3146,12 @@ class MasterSource:
             self._note_status("warn", "колёса: лидар использует порт — жду")
         self._refresh_auto_readiness()
 
+    def _manual_link_still_assigned(self, link):
+        if not self.auto_discovery or not getattr(self, "manual_ports", False):
+            return True
+        with self.lock:
+            return link.device in {os.path.realpath(p) for p in self.candidates}
+
     def _link_worker(self, link):
         """Passively identify a wheel before starting its command writer."""
         serial = self._serial
@@ -3137,6 +3201,8 @@ class MasterSource:
                 if link.module or link.modules or link in getattr(self, "_duplicate_links", ()):
                     break
                 raw = self._read_link_chunk(dev)
+                if not self._manual_link_still_assigned(link):
+                    raise OSError("назначение USB-порта колёс снято или изменено")
                 if raw:
                     self._link_bytes(link, raw)
             if (link.module is None and not link.modules and not link.legacy_wheel
@@ -3175,6 +3241,8 @@ class MasterSource:
             next_tag = last_telemetry + self.TAG_REFRESH_S
             while not self._stop:
                 raw = self._read_link_chunk(dev)
+                if not self._manual_link_still_assigned(link):
+                    raise OSError("назначение USB-порта колёс снято или изменено")
                 if (self.auto_discovery and
                         (os.path.realpath(link.path) != link.device or
                          self._device_fingerprint(link.path) != link.fingerprint)):
@@ -3204,7 +3272,7 @@ class MasterSource:
                     dev.close()
                 except Exception:         # noqa: BLE001 — порт уже мёртв
                     pass
-            lost_module = None
+            lost_modules = set()
             stop_begun = False
             with self._commands_lock:
                 with self.lock:
@@ -3221,20 +3289,20 @@ class MasterSource:
                     for m in lost_modules:
                         self.modules.pop(m, None)
                         self.frames.pop(m, None)
-                    lost_module = lost_modules.pop() if len(lost_modules) == 1 else None
                     if not self.modules:
                         self.serial_ready.clear()
                         self.port = None
-                if lost_module and not self._stop and self.auto_discovery:
-                    self._begin_discovery_stop_locked("колесо %s: связь потеряна" % lost_module)
+                lost_label = ", ".join(sorted(lost_modules))
+                if lost_modules and not self._stop and self.auto_discovery:
+                    self._begin_discovery_stop_locked("колёса %s: связь потеряна" % lost_label)
                     stop_begun = True
             if stop_begun:
-                # A lost auto-identified link invalidates the routing snapshot;
-                # stop steering as well as traction before trying any new port.
-                self._discovery_stop("колесо %s: связь потеряна" % lost_module, begun=True)
-            elif lost_module and not self._stop and not self.auto_discovery:
+                # A dual link loses two wheels at once; both must invalidate
+                # routing and stop the remaining board just like a single loss.
+                self._discovery_stop("колёса %s: связь потеряна" % lost_label, begun=True)
+            elif lost_modules and not self._stop and not self.auto_discovery:
                 self._cancel_maneuver("module_offline")
-                if self._brake_for_lost_module(lost_module):
+                if any([self._brake_for_lost_module(module) for module in lost_modules]):
                     self._brake_all()
             if writer is not None:
                 writer.join(timeout=0.5)
@@ -3248,8 +3316,8 @@ class MasterSource:
                 # Порт потерян: снимаем отметку, иначе лидар считал бы его чужим,
                 # даже если на место колеса воткнули лидар.
                 self._tag(link.path, on=False)
-            if lost_module and not self._stop:
-                self._note_status("warn", "колесо %s: порт %s пропал" % (lost_module, link.path))
+            if lost_modules and not self._stop:
+                self._note_status("warn", "колёса %s: порт %s пропал" % (lost_label, link.path))
             self._refresh_auto_readiness()
 
     def _reader(self):

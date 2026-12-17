@@ -24,7 +24,7 @@
 [Unit]
 Description=Robot onboard kiosk screen (telemetry, port 8090)
 After=network-online.target robot-ros2-setup.service
-Wants=network-online.target robot-ros2-setup.service
+Wants=network-online.target robot-ros2-setup.service robot-kinect-depth.service
 
 [Service]
 Type=simple
@@ -36,8 +36,9 @@ Group=robotctl
 SupplementaryGroups=dialout video
 WorkingDirectory=/opt/robot-control
 EnvironmentFile=-/opt/robot-control/.env
-# Киоск и ручной запуск сами читают сохранённые порты из data/camera-ports.env
-# после .env. ProtectSystem оставляет код и основной .env только для чтения.
+# Назначения лидара и Kinect сохраняются атомарной заменой проектного .env.
+# Для этого службе нужен доступ на запись к каталогу проекта, а не только к
+# самому файлу. Остальная файловая система защищена ProtectSystem=strict.
 # Служба без графической сессии: браузер открывает рабочий стол робота.
 Environment=RC_KIOSK_OPEN=0
 TimeoutStopSec=10
@@ -48,8 +49,9 @@ RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/opt/robot-control/data /opt/robot-control/var
+# Установка может находиться в ~/Zapret: true скрыл бы сам проект от службы.
+ProtectHome=read-only
+ReadWritePaths=/opt/robot-control
 
 [Install]
 WantedBy=multi-user.target

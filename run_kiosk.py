@@ -31,6 +31,8 @@ from robot_control.kiosk_app import main
 
 def _restart_after_update(_signum, _frame):
     """The main web app signals this process after an atomic Git update."""
+    from robot_control.kiosk_app import stop_kinect_supervisor
+    stop_kinect_supervisor()
     entry = os.path.abspath(__file__)
     os.execv(sys.executable, [sys.executable, entry, *sys.argv[1:]])
 

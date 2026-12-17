@@ -164,6 +164,23 @@
     setText($('sm-tilt'), parts.join(' · '));
   }
 
+  function renderAttitude(data) {
+    const panel = $('sm-attitude');
+    const old = data.protocol != null && Number(data.protocol) !== 6;
+    const badImu = (Number(data.errorsMask || 0) & 1) !== 0 ||
+      (Array.isArray(data.errors) && data.errors.indexOf('MPU6050') !== -1);
+    const known = data.ok === true && !data.stale && !badImu && Number(data.protocol) === 6 &&
+      hasNumber(data.roll) && hasNumber(data.pitch);
+    if (panel) panel.dataset.known = known ? '1' : '0';
+    const roll = $('sm-roll-robot'), pitch = $('sm-pitch-robot');
+    if (roll) roll.style.transform = known ? 'rotate(' + (-Number(data.roll)).toFixed(1) + 'deg)' : '';
+    if (pitch) pitch.style.transform = known ? 'rotate(' + (-Number(data.pitch)).toFixed(1) + 'deg)' : '';
+    setText($('sm-roll-value'), known ? fmt(data.roll, 1) + '°' : '—');
+    setText($('sm-pitch-value'), known ? fmt(data.pitch, 1) + '°' : '—');
+    setText($('sm-attitude-status'), old ? 'Старая прошивка: обновите плату под монтаж лицом вверх.' :
+      badImu ? 'Ошибка MPU6050 — наклон неизвестен' : known ? 'Свежие данные MPU6050' : 'Нет свежих данных наклона');
+  }
+
   function renderBarometer(data) {
     const hpa = Number(data.pressureHpa);
     if (Number.isFinite(hpa) && hpa > 0) {
@@ -364,7 +381,15 @@
     renderCompartment(safe);
     renderWindow(safe);
     renderCards(safe);
-    renderCompass(safe);
+    const imuValid = safe.ok === true && !safe.stale && Number(safe.protocol) === 6 &&
+      !(Number(safe.errorsMask || 0) & 1) &&
+      !(Array.isArray(safe.errors) && safe.errors.indexOf('MPU6050') !== -1);
+    const magValid = imuValid && !(Number(safe.errorsMask || 0) & 2) &&
+      !(Array.isArray(safe.errors) && safe.errors.indexOf('HMC5883L') !== -1);
+    renderCompass({...safe, heading: magValid ? safe.heading : null,
+      roll: imuValid ? safe.roll : null, pitch: imuValid ? safe.pitch : null,
+      gyroZ: imuValid ? safe.gyroZ : null});
+    renderAttitude(safe);
     renderBarometer(safe);
     renderLights(safe);
     renderLog(safe);
@@ -420,8 +445,10 @@
     try {
       await post(url, body);
       message(label + ': команда отправлена', 'ok');
+      if (url === 'api/sensor_module/buzz') setText($('sm-buzz-msg'), 'Команда отправлена. Подтверждение звука проверьте на роботе.');
     } catch (err) {
       message(label + ': ' + String((err && err.message) || err), 'err');
+      if (url === 'api/sensor_module/buzz') setText($('sm-buzz-msg'), 'Не удалось отправить сигнал: ' + String((err && err.message) || err));
     }
     await load();
   }

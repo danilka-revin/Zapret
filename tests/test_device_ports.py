@@ -383,3 +383,29 @@ def test_video_fallback_without_sysfs_groups_links_but_never_guesses_by_parity(t
     assert {r['device'] for r in rows} == {real[p] for p in names[1:]}
     assert next(r for r in rows if r['port'] == link + '0')['exists']
     assert not next(r for r in rows if r['device'] == real[names[-1]])['exists']
+
+
+def test_reset_wheels_does_not_resurrect_startup_ports(monkeypatch, tmp_path):
+    from robot_control import slam
+    from types import SimpleNamespace
+    captured = {}
+    monkeypatch.setattr(slam, 'load_backend', lambda: SimpleNamespace(
+        MasterSource=lambda **kwargs: captured.update(kwargs) or SimpleNamespace(**kwargs)))
+    monkeypatch.setattr(slam.os.path, 'exists', lambda path: True)
+    monkeypatch.delenv('RC_WHEEL_PORTS', raising=False)
+    source = slam.make_source('master', wheel_ports=[SERIAL_A, SERIAL_B])
+    assert source.port_provider() == [SERIAL_A, SERIAL_B]
+    ports.save_wheels([], env_path=tmp_path / 'ports.env')
+    assert os.environ['RC_WHEEL_PORTS'] == ''
+    assert source.port_provider() == []
+    ports.save_wheels([SERIAL_B], env_path=tmp_path / 'ports.env')
+    assert source.port_provider() == [SERIAL_B]
+
+
+@pytest.mark.parametrize('bad', [None, '/dev/ttyUSB0', [1], [SERIAL_A, SERIAL_B, '/dev/ttyUSB2'], {}])
+def test_wheel_api_rejects_malformed_slots_without_changing_assignment(kiosk_client, bad):
+    headers = {'X-Robot-Control': 'devices'}
+    assert kiosk_client.post('/api/devices/ports', json={'role': 'wheels', 'ports': [SERIAL_A]}, headers=headers).status_code == 200
+    response = kiosk_client.post('/api/devices/ports', json={'role': 'wheels', 'ports': bad}, headers=headers)
+    assert response.status_code == 400
+    assert kiosk_client.get('/api/devices/ports').json['wheels']['slots'] == [SERIAL_A, '']

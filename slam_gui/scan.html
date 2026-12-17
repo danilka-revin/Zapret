@@ -8,6 +8,11 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="map.css">
   <link rel="stylesheet" href="scan.css">
+  <script>
+    // The map choice is independent of the dark controls, just as on /map.
+    try { document.documentElement.setAttribute('data-map-theme',
+      localStorage.getItem('kiosk_map_theme') === 'light' ? 'light' : 'dark'); } catch (_) {}
+  </script>
 </head>
 <body class="kiosk-body scan-body">
   <header class="scan-head">

@@ -61,7 +61,7 @@ def telemetry(**overrides) -> str:
         "err": 0, "t": 1234,
     }
     fields.update(overrides)
-    if fields["fw"] == 5:
+    if fields["fw"] >= 5:
         fields.setdefault("doorclosed", 0)
     body = " ".join("%s=%s" % (key, value) for key, value in fields.items())
     return frame("@S " + body)
@@ -174,8 +174,8 @@ def test_sketch_avoids_heap_and_blocking_prints():
 
 
 def test_sketch_version_matches_server_protocol():
-    assert int(_const("SENSOR_PROTOCOL")) == sm.SENSOR_PROTOCOL == 5
-    assert {3, 4, 5} <= set(sm.SENSOR_PROTOCOLS)
+    assert int(_const("SENSOR_PROTOCOL")) == sm.SENSOR_PROTOCOL == 6
+    assert {3, 4, 5, 6} <= set(sm.SENSOR_PROTOCOLS)
 
 
 def test_led_strip_is_wired_73_leds_under_the_frame():
@@ -1107,3 +1107,20 @@ def test_wave_does_not_rewrite_static_frames():
     anim = text[text.index("static bool stripIsAnimating"):]
     anim = anim[:anim.index("\n}\n")]
     assert "LIGHT_STOP | LIGHT_LEFT | LIGHT_RIGHT" in anim
+
+
+def test_old_orientation_is_not_exposed_as_valid_compass():
+    module, _, clock = make_module()
+    clock.now = 1
+    module.feed(telemetry(fw=5, hdg=9000))
+    assert module.state()["ok"]
+    assert module.compass()["ok"] is False
+    assert module.compass()["heading"] is None
+
+
+def test_autonomy_rejects_old_or_failed_imu():
+    from robot_control.track_autonomy import imu_snapshot
+    base = {"ok": True, "stale": False, "pitch": 4, "roll": 1, "protocol": 6}
+    assert imu_snapshot(base)["fresh"] is True
+    assert imu_snapshot({**base, "protocol": 5})["fresh"] is False
+    assert imu_snapshot({**base, "errorsMask": 1})["fresh"] is False

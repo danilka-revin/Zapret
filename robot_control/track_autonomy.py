@@ -662,7 +662,10 @@ def ground_bump_distance(kinect: Any, imu: dict[str, Any], tracker: GroundHazard
 
 def imu_snapshot(raw: Any) -> dict[str, Any]:
     state = raw if isinstance(raw, dict) else {}
-    fresh = bool(state.get("ok")) and not state.get("stale") and _number(state.get("pitch")) is not None
+    fresh = (bool(state.get("ok")) and not state.get("stale")
+             and _number(state.get("pitch")) is not None
+             and (state.get("protocol") is None or state.get("protocol") == 6)
+             and not (int(state.get("errorsMask") or 0) & 1))
 
     def num(key: str) -> float | None:
         value = state.get(key)
