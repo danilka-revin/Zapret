@@ -33,6 +33,8 @@ namespace dual_front {
 #undef MODULE_TYPE
 #undef WHEEL1_NAME
 #undef WHEEL2_NAME
+#undef WHEEL1_INVERT_DIR
+#undef WHEEL2_INVERT_DIR
 
 namespace dual_rear {
 #define SIM_BOARD board_rear
@@ -125,10 +127,26 @@ static int run_check() {
 
   // 1. Роль и имена колёс: у ЗАДНЕГО модуля обязаны быть RL/RR, иначе обе
   //    платы заявят FL и сервер ловит «Два порта сообщают FL».
-  CHECK(has(board_front, "--- MODULE FRONT (FL+FR) fw31"),
+  CHECK(has(board_front, "--- MODULE FRONT (FR+FL) fw32"),
         "приветствие переднего модуля: %s", board_front.serial.output.c_str());
-  CHECK(has(board_rear, "--- MODULE REAR (RL+RR) fw31"),
+  CHECK(has(board_rear, "--- MODULE REAR (RL+RR) fw32"),
         "приветствие заднего модуля: %s", board_rear.serial.output.c_str());
+  CHECK(std::strcmp(dual_front::w[0].name, "FR") == 0 &&
+        std::strcmp(dual_front::w[1].name, "FL") == 0,
+        "FRONT CH1/CH2 должны быть FR/FL");
+  CHECK(std::strcmp(dual_rear::w[0].name, "RL") == 0 &&
+        std::strcmp(dual_rear::w[1].name, "RR") == 0,
+        "REAR CH1/CH2 должны быть RL/RR");
+  // Направление тяги зеркалится по физической стороне колеса, не номеру канала.
+  dual_front::set_drive(dual_front::w[0], 5);  // CH1=FR, правое
+  dual_front::set_drive(dual_front::w[1], 5);  // CH2=FL, левое
+  dual_rear::set_drive(dual_rear::w[0], 5);    // CH1=RL, левое
+  dual_rear::set_drive(dual_rear::w[1], 5);    // CH2=RR, правое
+  CHECK(board_front.level[4] == LOW && board_front.level[23] == HIGH &&
+        board_rear.level[4] == HIGH && board_rear.level[23] == LOW,
+        "DIR тяги должен инвертироваться для FR/RR, не по CH2 обоих модулей");
+  dual_front::set_drive(dual_front::w[0], 0); dual_front::set_drive(dual_front::w[1], 0);
+  dual_rear::set_drive(dual_rear::w[0], 0); dual_rear::set_drive(dual_rear::w[1], 0);
 
   // 2. «em 1» без подключённых энкодеров прошивка должна была отклонять —
   //    именно это ломало связь, пока сервер не слал e1 при открытии порта.
@@ -193,7 +211,7 @@ static int run_check() {
   board_rear.serial.send("zq RR 4242");
   sim::run_for_ms(5);
   const std::string zack = last_line(board_rear, "@Z ");
-  CHECK(zack.rfind("@Z 31 4 4242 1 ", 0) == 0, "zq RR должен ответить ролью 4: %s",
+  CHECK(zack.rfind("@Z 32 4 4242 1 ", 0) == 0, "zq RR должен ответить ролью 4: %s",
         zack.c_str());
   CHECK(zack.size() > 5, "в @Z нет CRC: %s", zack.c_str());
 
