@@ -202,6 +202,7 @@ struct Board {
   bool servo_attached = false;
   uint8_t servo_pin = 0;
   int servo_value = 0;
+  int servo_values_by_pin[80] = {};
   int servo_min_us = 544;
   int servo_max_us = 2400;
   // Положение ручки в промилле шкалы: 0 — мотор не тянет, 1000 — полный ход.
