@@ -1014,12 +1014,12 @@ void setup() {
   // выходы
   const int outs[] = { W1_STEP_PUL,W1_STEP_DIR,W1_STEP_ENA,W2_STEP_PUL,W2_STEP_DIR,W2_STEP_ENA,
                        W1_BLDC_DIR,W1_BLDC_BRAKE,W2_BLDC_DIR,W2_BLDC_BRAKE };
-  for (uint8_t i=0; i<sizeof(outs); ++i) { pinMode(outs[i],OUTPUT); digitalWrite(outs[i],LOW); }
+  for (uint8_t i=0; i<sizeof(outs) / sizeof(outs[0]); ++i) { pinMode(outs[i],OUTPUT); digitalWrite(outs[i],LOW); }
   digitalWrite(W1_BLDC_BRAKE, BLDC_BRAKE_ACTIVE);
   digitalWrite(W2_BLDC_BRAKE, BLDC_BRAKE_ACTIVE);
   // входы с подтяжкой
   const int ins[] = { W1_OPTO,W2_OPTO,W1_BLDC_SC,W2_BLDC_SC };
-  for (uint8_t i=0; i<sizeof(ins); ++i) pinMode(ins[i], INPUT_PULLUP);
+  for (uint8_t i=0; i<sizeof(ins) / sizeof(ins[0]); ++i) pinMode(ins[i], INPUT_PULLUP);
   // servo
   w[0].servo.attach(W1_BLDC_PWM); w[1].servo.attach(W2_BLDC_PWM);
   w[0].servo.writeMicroseconds(BLDC_NEUTRAL_US); w[1].servo.writeMicroseconds(BLDC_NEUTRAL_US);
