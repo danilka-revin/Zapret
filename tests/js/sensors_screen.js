@@ -226,6 +226,7 @@ function logItems() {
       needle: byId('sm-needle').style.transform || '',
       tilt: byId('sm-tilt').textContent,
     },
+    attitude: { known: byId('sm-attitude').dataset.known, roll: byId('sm-roll-robot').style.transform, pitch: byId('sm-pitch-robot').style.transform, rollValue: byId('sm-roll-value').textContent, pitchValue: byId('sm-pitch-value').textContent, status: byId('sm-attitude-status').textContent },
     baro: {
       pressure: byId('sm-pressure').textContent,
       temp: byId('sm-temp').textContent,

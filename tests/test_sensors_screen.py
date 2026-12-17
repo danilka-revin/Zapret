@@ -41,7 +41,7 @@ def snapshot(**kwargs) -> dict:
         "ok": True,
         "configured": True,
         "port": "/dev/ttyUSB0",
-        "protocol": 5,
+        "protocol": 6,
         "doorClosed": True,
         "ageMs": 420,
         "stale": False,
@@ -534,3 +534,17 @@ def test_short_uid_is_reported_before_the_request(tmp_path):
                                              "cardAdd": True}), tmp_path)
     assert [call for call in out["callsAfter"] if call["method"] == "POST"] == []
     assert "8, 14 или 20 hex" in out["afterCardAdd"]["text"]
+
+
+def test_attitude_tracks_angles_and_hides_untrusted_readings(tmp_path):
+    out = run_screen(screen(roll=20, pitch=-12), tmp_path)
+    assert out["attitude"]["known"] == "1"
+    assert out["attitude"]["roll"] == "rotate(-20.0deg)"
+    assert out["attitude"]["pitch"] == "rotate(12.0deg)"
+    assert out["attitude"]["rollValue"] == "20.0°"
+    for data in (dict(stale=True), dict(ok=False), dict(protocol=5),
+                 dict(errors=["MPU6050"]), dict(roll=None)):
+        result = run_screen(screen(**data), tmp_path)
+        assert result["attitude"]["known"] == "0"
+        assert result["attitude"]["rollValue"] == "—"
+    assert "прошивка" in run_screen(screen(protocol=5), tmp_path)["attitude"]["status"]

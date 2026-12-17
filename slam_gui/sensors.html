@@ -153,6 +153,18 @@
             <p id="sm-tilt">крен — · тангаж — · — °/с</p>
           </div>
         </div>
+        <div class="tilt-panel" id="sm-attitude" data-known="0">
+          <div class="tilt-view"><strong>Крен · вид спереди</strong>
+            <div class="tilt-stage"><div class="tilt-horizon"></div><div class="tilt-robot" id="sm-roll-robot"><i></i><span>РОБОТ</span><i></i></div></div>
+            <b id="sm-roll-value">—</b>
+          </div>
+          <div class="tilt-view"><strong>Тангаж · вид сбоку</strong>
+            <div class="tilt-stage"><div class="tilt-horizon"></div><div class="tilt-robot" id="sm-pitch-robot"><i></i><span>НОС →</span><i></i></div></div>
+            <b id="sm-pitch-value">—</b>
+          </div>
+          <p class="note" id="sm-attitude-status">Нет свежих данных наклона</p>
+        </div>
+        <p class="note">Схема по данным GY-87, не уровень безопасности. Оси платы должны совпадать с осями робота; проверьте направление на месте.</p>
         <div class="row">
           <button type="button" class="btn" id="sm-cal-start">Калибровка: начать</button>
           <button type="button" class="btn" id="sm-cal-stop">Сохранить поправку</button>
@@ -160,6 +172,13 @@
         </div>
         <p class="note">При калибровке робот медленно поворачивают на 360°: плата запоминает
           минимум и максимум поля, убирает жёсткое смещение и хранит поправку в EEPROM.</p>
+      </article>
+
+      <article class="card" aria-labelledby="sm-buzzer-title">
+        <header class="card-head"><h2 id="sm-buzzer-title">Звуковой сигнал</h2><span class="hint">активный зуммер · D44</span></header>
+        <button type="button" class="btn" id="sm-buzz" title="короткий сигнал зуммера D44, выключается сам">Проверить сигнал</button>
+        <p class="note">Один короткий сигнал 0,3 секунды, затем зуммер выключится сам. Предупреждения отсека и препятствий работают отдельно.</p>
+        <p class="msg" id="sm-buzz-msg" role="status" aria-live="polite"></p>
       </article>
 
       <!-- Барометр BMP180. -->
@@ -191,8 +210,6 @@
         </div>
         <div class="row">
           <button type="button" class="btn" id="sm-lights-off">Всё выключить</button>
-          <button type="button" class="btn btn--ghost" id="sm-buzz"
-                  title="короткий сигнал зуммера D44">Проверить сигнал</button>
         </div>
         <!-- Автосигналы шасси: стоп-сигнал при торможении и тревога у препятствия.
              Только показывает, что делает сервер; кнопок здесь нет. -->
@@ -207,13 +224,6 @@
           <p class="warn" id="sm-strip-note" hidden>Адресная лента не подключена:
             подсветка пола, стопы и поворотники на неё не выводятся — работают
             только реле.</p>
-        </div>
-        <div class="row strip-modes">
-          <span class="hint">Режим ленты:</span>
-          <button type="button" class="btn" data-strip-mode="auto">Авто (стопы/поворотники)</button>
-          <button type="button" class="btn" data-strip-mode="floor">Подсветка пола</button>
-          <button type="button" class="btn" data-strip-mode="wave">Волна</button>
-          <button type="button" class="btn" data-strip-mode="off">Выключить</button>
         </div>
         <div class="row strip-modes">
           <span class="hint">Режим ленты:</span>

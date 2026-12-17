@@ -55,7 +55,8 @@
 .navscreen-mapinfo--muted { opacity: .8; }
 
 /* ------------------------------------------------------------------- шаги */
-.navscreen-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* The map may be light, but the control cards remain dark like the main screen. */
+.navscreen-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; color: var(--text, #f4f4f6); }
 
 .navstep {
   border: 1px solid var(--line-2, #23262b);

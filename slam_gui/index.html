@@ -14,7 +14,15 @@
   <link rel="stylesheet" href="lidar_settings.css" />
   <link rel="stylesheet" href="steer_dial.css" />
 </head>
-<body>
+<body class="dark">
+  <script>
+    // Apply the saved console choice before the first paint; app.js owns the toggle.
+    try {
+      if (localStorage.getItem('rus_slam_theme') === 'light') {
+        document.body.classList.replace('dark', 'light');
+      }
+    } catch (_) {}
+  </script>
   <div class="app">
     <aside>
       <div class="brand">

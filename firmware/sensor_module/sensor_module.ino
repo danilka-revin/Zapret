@@ -38,7 +38,7 @@
 Связь с сервером — только USB Serial 115200, строки с CRC-16/Modbus.
 Это не аутентификация и не аппаратный E-STOP: CRC ловит только порчу линии.
 
-  @S fw=5 hdg=12345 pitch=-120 roll=35 gz=12 press=69964 temp=150 alt=301674
+  @S fw=6 hdg=12345 pitch=-120 roll=35 gz=12 press=69964 temp=150 alt=301674
      lock=0 doorclosed=1 light=5 dim=80 strip=0 nleds=73 cargo=0 rfid=0 cards=2 link=1
      err=0 warn=0 rfid_on=1 t=123456 crc=ABCD          (5 Гц; хвост необязательный)
   @CARD uid=A1B2C3D4 ok=1 act=open role=admin why=none cards=2 t=1234 crc=ABCD
@@ -99,7 +99,7 @@ SELECT), остальное время передатчик и приёмник 
 //: 4 — убран концевик отсека (не подключён): нет поля door= и кадра kind=door,
 //:     запрета движения по двери тоже нет.
 //: 5 — физический концевик D42 (doorclosed=), полные UID 4/7/10 байт.
-const uint8_t SENSOR_PROTOCOL = 5;
+const uint8_t SENSOR_PROTOCOL = 6;
 //: Своё π: strict ISO C++ не отдаёт M_PI, а avr-gcc считает float быстрее double.
 static const float PI_F = 3.14159265358979f;
 
@@ -1182,11 +1182,7 @@ void sensorsTick(uint32_t now) {
   float ax = 0, ay = 0, az = 0;
   if (mpuRead(&ax, &ay, &az, &gyro_z_dps10)) {
     error_mask &= (uint8_t)~ERR_MPU;
-    // GY-87 закреплён лицом вниз: он повёрнут на 180° вокруг своей оси X.
-    // Переводим MPU в координаты робота (x, -y, -z), включая знак гироскопа Z.
-    ay = -ay;
-    az = -az;
-    gyro_z_dps10 = (int16_t)-gyro_z_dps10;
+    // GY-87 лицом вверх: оси платы совпадают с осями робота (x, y, z).
     const float roll = atan2f(ay, az);
     const float pitch = atan2f(-ax, sqrtf(ay * ay + az * az));
     roll_cd = (int16_t)lroundf(roll * 180.0f / PI_F * 100.0f);
@@ -1208,10 +1204,9 @@ void sensorsTick(uint32_t now) {
           if (my > mag_max_y) mag_max_y = my;
         }
       }
-      // HMC5883 закреплён вместе с платой: та же матрица поворота (x,-y,-z).
+      // HMC5883 закреплён вместе с MPU: оси не переворачиваются.
       const float cx = mx - mag_offset_x;
-      const float cy = -(my - mag_offset_y);
-      mz = -mz;
+      const float cy = my - mag_offset_y;
       // Наклонная компенсация: без неё компас врёт при крене и тангаже.
       const float sr = sinf(roll), cr = cosf(roll);
       const float sp = sinf(pitch), cp = cosf(pitch);

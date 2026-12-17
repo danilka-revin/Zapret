@@ -49,8 +49,8 @@ struct Gy87Model {
   bool mpu_present = true;
   bool mag_present = true;
   bool baro_present = true;
-  // MPU6050: сырые оси платы, смонтированной лицом вниз (поворот 180° вокруг X).
-  float ax = 0.0f, ay = 0.0f, az = -1.0f, gz_dps = 0.0f;
+  // MPU6050: сырые оси платы, смонтированной лицом вверх.
+  float ax = 0.0f, ay = 0.0f, az = 1.0f, gz_dps = 0.0f;
   // HMC5883L: «сырые» отсчёты магнитного поля
   int16_t mx = 300, my = 0, mz = 0;
   bool mag_flat = false;   // поле не меняется — калибровка должна это заметить
@@ -164,8 +164,8 @@ struct Gy87Model {
   void setHeading(float degrees, float amplitude = 300.0f) {
     const float radians = degrees * 3.14159265f / 180.0f;
     mx = (int16_t)(amplitude * cosf(radians));
-    // Y/Z в raw системе меняют знак из-за крепления платы вверх ногами.
-    my = (int16_t)(amplitude * sinf(radians));
+    // heading = atan2(-my, mx).
+    my = (int16_t)(-amplitude * sinf(radians));
   }
 };
 
@@ -572,14 +572,14 @@ static void scenario_tilt_compensation() {
   size_t mark = board.serial.output.size();
   std::string frame = telemetry(mark);
   CHECK(field(frame, "roll") >= -50 && field(frame, "roll") <= 50,
-        "плата вверх ногами, робот ровно: roll=%ld", field(frame, "roll"));
+        "плата лицом вверх, робот ровно: roll=%ld", field(frame, "roll"));
   CHECK(field(frame, "pitch") >= -50 && field(frame, "pitch") <= 50,
-        "плата вверх ногами, робот ровно: pitch=%ld", field(frame, "pitch"));
+        "плата лицом вверх, робот ровно: pitch=%ld", field(frame, "pitch"));
   // Наклон 20° вокруг оси X: без компенсации компас «поедет» на десятки градусов.
   const float tilt = 20.0f * 3.14159265f / 180.0f;
   gy87.ax = 0.0f;
-  gy87.ay = -sinf(tilt);  // raw sensor axes before the firmware's upside-down remap
-  gy87.az = -cosf(tilt);
+  gy87.ay = sinf(tilt);
+  gy87.az = cosf(tilt);
   run(300);
   mark = board.serial.output.size();
   frame = telemetry(mark);
@@ -590,7 +590,19 @@ static void scenario_tilt_compensation() {
   CHECK(field(frame, "hdg") >= -200 && field(frame, "hdg") <= 200,
         "компас с компенсацией наклона: hdg=%ld", field(frame, "hdg"));
   gy87.ay = 0.0f;
-  gy87.az = -1.0f;
+  gy87.ax = -sinf(tilt);
+  gy87.az = cosf(tilt);
+  gy87.gz_dps = 12.0f;
+  run(300);
+  mark = board.serial.output.size();
+  frame = telemetry(mark);
+  CHECK(field(frame, "pitch") >= 1950 && field(frame, "pitch") <= 2050,
+        "тангаж 20°: pitch=%ld", field(frame, "pitch"));
+  CHECK(field(frame, "gz") >= 115 && field(frame, "gz") <= 125,
+        "знак гироскопа: gz=%ld", field(frame, "gz"));
+  gy87.ax = 0.0f;
+  gy87.az = 1.0f;
+  gy87.gz_dps = 0.0f;
 }
 
 static void scenario_lights() {
