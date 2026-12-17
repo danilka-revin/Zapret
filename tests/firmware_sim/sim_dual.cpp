@@ -80,6 +80,24 @@ static void boot_all() {
   sim::run_for_ms(5);
 }
 
+static std::string packet(const std::string& first, const std::string& second,
+                          const std::string& common) {
+  std::string body = "@C " + first + "|" + second + "|" + common;
+  char suffix[8];
+  std::snprintf(suffix, sizeof(suffix), " %04X", dual_front::crc16(body.c_str(), body.size()));
+  return body + suffix;
+}
+
+static void send_command(sim::Board& board, const std::string& command) {
+  std::istringstream in(command);
+  std::string head, target;
+  in >> head >> target;
+  const bool first = target == (board.name == std::string("FRONT") ? "FL" : "RL");
+  const bool second = target == (board.name == std::string("FRONT") ? "FR" : "RR");
+  board.serial.send(packet(first ? command : "-", second ? command : "-",
+                           first || second ? "-" : command));
+}
+
 static bool has(const sim::Board& board, const char* text) {
   return board.serial.output.find(text) != std::string::npos;
 }
@@ -142,9 +160,9 @@ static int run_check() {
 
   // 1. Роль и имена колёс: у ЗАДНЕГО модуля обязаны быть RL/RR, иначе обе
   //    платы заявят FL и сервер ловит «Два порта сообщают FL».
-  CHECK(has(board_front, "--- MODULE FRONT (FL+FR) fw33"),
+  CHECK(has(board_front, "--- MODULE FRONT (FL+FR) fw35"),
         "приветствие переднего модуля: %s", board_front.serial.output.c_str());
-  CHECK(has(board_rear, "--- MODULE REAR (RL+RR) fw33"),
+  CHECK(has(board_rear, "--- MODULE REAR (RL+RR) fw35"),
         "приветствие заднего модуля: %s", board_rear.serial.output.c_str());
   CHECK(std::strcmp(dual_front::w[0].name, "FL") == 0 &&
         std::strcmp(dual_front::w[1].name, "FR") == 0,
@@ -165,24 +183,24 @@ static int run_check() {
 
   // 2. «em 1» без подключённых энкодеров прошивка должна была отклонять —
   //    именно это ломало связь, пока сервер не слал e1 при открытии порта.
-  board_front.serial.send("em 1");
+  send_command(board_front, "em 1");
   sim::run_for_ms(5);
   CHECK(has(board_front, "Сначала e1"), "em 1 без e1 должен отклоняться: %s",
         last_line(board_front, "# ").c_str());
 
   // 3. Обе формы включения энкодеров: слитная «e1» (так пишут docs и шлёт
   //    сервер) и с пробелом «e 1» (так проверяет сама прошивка).
-  board_front.serial.send("e1");
+  send_command(board_front, "e1");
   sim::run_for_ms(5);
   CHECK(has(board_front, "энкодеры ON"), "e1 не подключил энкодеры: %s",
         board_front.serial.output.c_str());
-  board_rear.serial.send("e 1");
+  send_command(board_rear, "e 1");
   sim::run_for_ms(5);
   CHECK(has(board_rear, "энкодеры ON"), "e 1 не подключил энкодеры: %s",
         board_rear.serial.output.c_str());
 
-  board_front.serial.send("em 1");
-  board_rear.serial.send("em 1");
+  send_command(board_front, "em 1");
+  send_command(board_rear, "em 1");
   sim::run_for_ms(10);
   CHECK(has(board_front, "доводка ON"), "em 1 после e1 не принял передний: %s",
         board_front.serial.output.c_str());
@@ -233,16 +251,180 @@ static int run_check() {
           role.second, status);
   }
 
+  // Each active-low input must report independently, including when the
+  // neighbour on the same USB board is inactive.
+  for (int pin : {18, 25}) {
+    for (sim::Board* board : all_boards()) {
+      board->input_override_level[18] = pin == 18 ? LOW : HIGH;
+      board->input_override_level[25] = pin == 25 ? LOW : HIGH;
+    }
+    dual_front::send_fast_tlm(dual_front::w[0]); dual_front::send_fast_tlm(dual_front::w[1]);
+    dual_rear::send_fast_tlm(dual_rear::w[0]); dual_rear::send_fast_tlm(dual_rear::w[1]);
+    for (const auto& role : {std::pair<const sim::Board*, int>{&board_front, 1},
+                             {&board_front, 2}, {&board_rear, 3}, {&board_rear, 4}}) {
+      const int status = last_fast_status(*role.first, role.second);
+      CHECK(status >= 0 && bool(status & 0x08) == ((role.second % 2 == 1) == (pin == 18)),
+            "роль %d: перепутан/потерян независимый оптодатчик (pin=%d status=%d)",
+            role.second, pin, status);
+    }
+  }
+
+  // Both commands are validated before either is applied.
+  board_front.serial.send(packet("w FL 10", "w FR 20", "-"));
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].target_step == dual_front::deg_to_steps(10) &&
+        dual_front::w[1].target_step == dual_front::deg_to_steps(20),
+        "пакет не применил независимые команды FL и FR");
+  int32_t first_before = dual_front::w[0].target_step;
+  int32_t second_before = dual_front::w[1].target_step;
+  std::string broken = packet("w FL 30", "-", "-");
+  broken.back() = broken.back() == '0' ? '1' : '0';
+  board_front.serial.send(broken);
+  board_front.serial.send(packet("w FL 30", "w RR 40", "-"));
+  board_front.serial.send(packet("w FL 30", "t FR broken", "-"));
+  board_front.serial.send("w FL 50");  // non-STOP legacy command is rejected
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].target_step == first_before && dual_front::w[1].target_step == second_before,
+        "исполнен битый пакет, чужая роль или незащищённая команда");
+  // Every single-bit corruption and every truncation must be rejected before
+  // either channel is changed (including damage to the address and checksum).
+  const std::string original = packet("w FL 30", "w FR 40", "-");
+  for (size_t i = 0; i < original.size(); ++i) {
+    board_front.serial.send(original.substr(0, i));
+    sim::run_for_ms(1);
+    for (int bit = 0; bit < 8; ++bit) {
+      std::string corrupted = original;
+      corrupted[i] ^= (1 << bit);
+      board_front.serial.send(corrupted);
+      sim::run_for_ms(1);
+      CHECK(dual_front::w[0].target_step == first_before && dual_front::w[1].target_step == second_before,
+            "повреждённый пакет применился: байт %zu бит %d", i, bit);
+    }
+  }
+  board_front.serial.send(packet("-", "w FR 40", "-"));
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].target_step == first_before &&
+        dual_front::w[1].target_step == dual_front::deg_to_steps(40),
+        "пустой слот изменил соседнее колесо или команда FR не прошла");
+  board_front.serial.send("b");  // emergency STOP still works without CRC
+  sim::run_for_ms(5);
+  CHECK(!dual_front::w[0].is_moving && !dual_front::w[1].is_moving,
+        "незащищённый аварийный STOP не сработал");
+
+  // Unknown board's wheel must not be treated as a local broadcast.
+  dual_front::w[0].target_step = 123; dual_front::w[1].target_step = 456;
+  send_command(board_front, "w RL 25");
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].target_step == 123 && dual_front::w[1].target_step == 456,
+        "адрес чужой платы изменил местные колёса");
+  // An overlong line may not execute its valid-looking prefix.
+  send_command(board_front, std::string("w FL 30 ") + std::string(220, 'x'));
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].target_step == 123 && dual_front::w[1].target_step == 456,
+        "переполненная строка выполнилась как усечённая команда");
+  dual_front::w[0].target_step = 0; dual_front::w[1].target_step = 0;
+
+  // Each addressed lock changes only its own ENA output, on both boards.
+  for (const auto& board : {std::pair<sim::Board*, const char*>{&board_front, "FL"},
+                            {&board_front, "FR"}, {&board_rear, "RL"}, {&board_rear, "RR"}}) {
+    int pin = (std::strcmp(board.second, "FL") == 0 || std::strcmp(board.second, "RL") == 0) ? 8 : 11;
+    send_command(*board.first, std::string("u ") + board.second + " 1");
+    sim::run_for_ms(5);
+    CHECK(board.first->level[pin] == LOW, "%s: unlock не дошёл", board.second);
+    send_command(*board.first, std::string("u ") + board.second + " 0");
+    sim::run_for_ms(5);
+    CHECK(board.first->level[pin] == HIGH, "%s: lock не дошёл", board.second);
+  }
+
+  // The wire v value is Servo.write (0..150), not a percent; f/b sets
+  // logical direction independently and right wheels invert their DIR pin.
+  for (const auto& spec : {std::pair<sim::Board*, const char*>{&board_front, "FL"},
+                            {&board_front, "FR"}, {&board_rear, "RL"}, {&board_rear, "RR"}}) {
+    bool right = !std::strcmp(spec.second, "FR") || !std::strcmp(spec.second, "RR");
+    int pwm = right ? 12 : 3, dir = right ? 23 : 4;
+    for (int value : {1, 40, 75, 150}) {
+      for (const char* direction : {"f", "b"}) {
+        send_command(*spec.first, std::string("v ") + spec.second + " " + std::to_string(value) + " " + direction);
+        sim::run_for_ms(5);
+        CHECK(spec.first->servo_values_by_pin[pwm] == value, "%s v %d: неверное значение Servo", spec.second, value);
+        CHECK(spec.first->level[dir] == (((direction[0] == 'f') != right) ? HIGH : LOW),
+              "%s v %d %s: неверное направление", spec.second, value, direction);
+      }
+    }
+    send_command(*spec.first, std::string("v ") + spec.second + " 151 b");
+    sim::run_for_ms(700);
+    CHECK(spec.first->level[right ? 24 : 5] == HIGH, "%s: watchdog не остановил после некорректной v", spec.second);
+  }
+  send_command(board_front, "v FL 10 b");
+  sim::run_for_ms(700);
+  CHECK(dual_front::w[0].drive_percent == 0 && board_front.level[5] == HIGH,
+        "watchdog не остановил прямую тягу");
+
+  // Heartbeat confirmation belongs to a wheel, not the shared USB board.
+  dual_front::w[0].zero_step = dual_front::w[0].step;
+  dual_front::w[0].target_step = dual_front::w[0].step;
+  dual_front::w[0].calibrated = true;
+  send_command(board_front, "b FL 123");
+  send_command(board_front, "j FL 123 7 10 0");
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].live_id == 123 && dual_front::w[0].live_seq == 7 &&
+        dual_front::w[1].live_id == 0 && dual_front::w[1].live_seq == 0,
+        "ACK FL ошибочно подтверждает heartbeat соседнего FR");
+  dual_front::send_tlm(dual_front::w[0]); dual_front::send_tlm(dual_front::w[1]);
+  CHECK(last_line(board_front, "@TLM mod=FL").find("live_id=123 live_seq=7") != std::string::npos &&
+        last_line(board_front, "@TLM mod=FR").find("live_id=0 live_seq=0") != std::string::npos,
+        "полная телеметрия содержит общий ACK вместо независимых ACK колёс");
+  uint32_t heartbeat_time = dual_front::w[0].last_drive_ms;
+  send_command(board_front, "j FL 123 7 10 0");  // repeated sequence
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].live_seq == 7 && dual_front::w[0].last_drive_ms == heartbeat_time,
+        "повтор heartbeat изменил seq или продлил watchdog");
+  send_command(board_front, "b FL 456");
+  send_command(board_front, "j FL 123 8 10 0");
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].drive_percent == 0 && dual_front::w[0].live_id == 0,
+        "задержавшийся heartbeat снова включил тягу после STOP");
+
+  // Manual zero is not an optical zero; an exhausted sensor search reports
+  // a real error rather than hanging forever or claiming calibration.
+  dual_front::set_zero_here(dual_front::w[0]);
+  dual_front::send_tlm(dual_front::w[0]);
+  CHECK(last_line(board_front, "@TLM mod=FL").find("home=manual") != std::string::npos,
+        "ручной ноль выдан за ноль по оптодатчику");
+  dual_front::w[0].calib_running = true;
+  dual_front::w[0].is_moving = false;
+  dual_front::w[0].opto_event = false;
+  dual_front::calibrate_tick(dual_front::w[0]);
+  dual_front::send_fast_tlm(dual_front::w[0]);
+  CHECK(!dual_front::w[0].calib_running && !dual_front::w[0].calibrated &&
+        ((last_fast_status(board_front, 1) >> 8) & 0x0F) == 1,
+        "ошибка поиска оптодатчика не попала в телеметрию");
+
+  // USB TX can be blocked indefinitely: telemetry must not block the loop or
+  // postpone STOP. Overflow must drop whole lines rather than corrupt frames.
+  board_front.serial.writable = 0;
+  for (int i = 0; i < 30; ++i) dual_front::send_fast_tlm(dual_front::w[i % 2]);
+  send_command(board_front, "v FL 60 f");
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].drive_percent != 0, "полный TX заблокировал приём команды");
+  send_command(board_front, "b FL 888");
+  sim::run_for_ms(5);
+  CHECK(dual_front::w[0].drive_percent == 0 && dual_front::w[0].brake_id == 888,
+        "полный TX заблокировал STOP");
+  board_front.serial.writable = 63;
+  sim::run_for_ms(5);
+
   // 5. Адресная команда: @Z отвечает ролью колеса (FL=1 … RR=4) и CRC.
-  board_rear.serial.send("zq RR 4242");
+  send_command(board_rear, "zq RR 4242");
   sim::run_for_ms(5);
   const std::string zack = last_line(board_rear, "@Z ");
-  CHECK(zack.rfind("@Z 33 4 4242 1 ", 0) == 0, "zq RR должен ответить ролью 4: %s",
+  CHECK(zack.rfind("@Z 35 4 4242 6 ", 0) == 0, "zq RR должен ответить ролью 4: %s",
         zack.c_str());
   CHECK(zack.size() > 5, "в @Z нет CRC: %s", zack.c_str());
+  CHECK(!dual_rear::w[1].calib_running, "неподдерживаемый zq не должен запускать калибровку");
 
   // 6. Адресное руление не задевает соседнее колесо того же модуля.
-  board_front.serial.send("w FL 12.5");
+  send_command(board_front, "w FL 12.5");
   sim::run_for_ms(400);
   CHECK(last_line(board_front, "@TLM mod=FL").find("tgt=12.5") != std::string::npos,
         "w FL не задал цель FL: %s", last_line(board_front, "@TLM mod=FL").c_str());
@@ -259,9 +441,9 @@ static int run_tlm() {
   bind_boards();
   boot_all();
   // Включаем энкодеры так же, как это делает сервер при открытии порта.
-  for (sim::Board* board : all_boards()) board->serial.send("e1");
+  for (sim::Board* board : all_boards()) send_command(*board, "e1");
   sim::run_for_ms(5);
-  for (sim::Board* board : all_boards()) board->serial.send("em 1");
+  for (sim::Board* board : all_boards()) send_command(*board, "em 1");
   sim::run_for_ms(700);
   for (sim::Board* board : all_boards()) {
     std::istringstream input(board->serial.output);

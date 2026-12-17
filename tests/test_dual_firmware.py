@@ -64,6 +64,88 @@ def test_dual_module_names_roles_and_commands(dual_simulator):
     assert result.returncode == 0, report
 
 
+def test_dual_shared_queue_preserves_other_wheel_commands():
+    from robot_control import slam
+    import queue
+    import threading
+
+    backend = slam.load_backend()
+    source = object.__new__(backend.MasterSource)
+    source.lock = threading.Lock()
+    source._commands_lock = threading.RLock()
+    source.commands = queue.Queue()
+    front = backend._WheelLink('/front')
+    rear = backend._WheelLink('/rear')
+    for link, modules in ((front, ('FL', 'FR')), (rear, ('RL', 'RR'))):
+        link.module = modules[0]
+        link.modules.update(modules)
+        link.dual_firmware = True
+    source.links = {front.path: front, rear.path: rear}
+    for cmd in (b'v FL 10\n', b'v FR 20\n', b'v RL 30\n', b'v RR 40\n'):
+        source.commands.put(cmd)
+    source._fanout_commands()
+    assert list(front.commands.queue) == [b'v FL 10\n', b'v FR 20\n']
+    assert list(rear.commands.queue) == [b'v RL 30\n', b'v RR 40\n']
+    source._discard_pending_drive_for('FR')
+    assert list(front.commands.queue) == [b'v FL 10\n']
+    assert list(rear.commands.queue) == [b'v RL 30\n', b'v RR 40\n']
+
+
+def test_fw34_packet_layout_and_legacy_fallback():
+    from robot_control import slam
+    backend = slam.load_backend()
+    source = object.__new__(backend.MasterSource)
+    link = backend._WheelLink('/front')
+    link.module = 'FL'
+    link.modules.update(('FL', 'FR'))
+    link.dual_firmware = True
+    # Older boards continue receiving their original textual commands.
+    assert source._wire_link_command(link, b'w FR 15\n') == b'w FR 15\n'
+    link.paired_commands = True
+    def expected(payload):
+        return payload + (' %04X\n' % backend.crc16(payload)).encode('ascii')
+    assert source._wire_link_command(link, b'w FL 15\n') == expected(b'@C w FL 15|-|-')
+    assert source._wire_link_command(link, b'w FR 15\n') == expected(b'@C -|w FR 15|-')
+    assert source._wire_link_command(link, b's q\nb 77\n') == (
+        expected(b'@C -|-|s q') + expected(b'@C -|-|b 77'))
+    with pytest.raises(ValueError):
+        source._wire_link_command(link, b'w RR 15\n')
+    with pytest.raises(ValueError):
+        source._wire_link_command(link, b'w FR 15|b\n')
+
+
+@pytest.mark.parametrize('firmware, allowed', [(26, True), (30, False), (33, False), (34, False), (35, True)])
+def test_server_blocks_unsafe_old_dual_v(firmware, allowed):
+    from robot_control import slam
+    import threading
+    backend = slam.load_backend()
+    source = object.__new__(backend.MasterSource)
+    source.lock = threading.Lock()
+    source.serial_ready = threading.Event()
+    source.serial_ready.set()
+    source.frames = {m: ({'firmware': firmware}, 100.0) for m in MODULE_IDS}
+    status = source.servo_drive_status(now=100.1)
+    assert status['canDrive'] is allowed
+    if not allowed:
+        assert status['reason'] == 'servo_firmware_required'
+
+
+def test_durable_full_zero_is_not_claimed_for_dual_firmware():
+    from robot_control import slam
+    import threading
+    backend = slam.load_backend()
+    source = object.__new__(backend.MasterSource)
+    source.lock = threading.Lock()
+    source._commands_lock = threading.RLock()
+    source.serial_ready = threading.Event()
+    source.serial_ready.set()
+    source.frames = {m: ({'firmware': 35, 'neutralId': 0, 'neutralLocked': False}, 1.0)
+                     for m in MODULE_IDS}
+    result = source.begin_full_zero()
+    assert result == {'ok': False, 'reason': 'full_zero_not_supported'}
+    assert not getattr(source, '_full_zero_session', False)
+
+
 def test_dual_frames_are_accepted_by_the_backend(dual_simulator):
     """Ни один кадр обеих плат не отбрасывается парсерами сервера."""
     from robot_control import slam
@@ -83,7 +165,7 @@ def test_dual_frames_are_accepted_by_the_backend(dual_simulator):
     full = {frame["mod"]: frame for line, frame in parsed if line.startswith("@TLM ")}
     assert set(full) == set(MODULE_IDS), full.keys()
     for module, frame in full.items():
-        assert frame["firmware"] == 33, (module, frame)
+        assert frame["firmware"] == 35, (module, frame)
         # Режим доводки включён командой em 1 — кадр обязан это показывать,
         # иначе set_enc_hold отвечает enc_mode_off и экран не включит удержание.
         assert frame["encMode"] is True, (module, frame)
@@ -138,8 +220,16 @@ def test_backend_links_both_dual_modules_over_serial(dual_simulator, tmp_path):
             assert not source.identity_fault, source.identity_fault
             assert source.serial_ready.is_set()
             for module in MODULE_IDS:
-                assert source.frames[module][0]["firmware"] == 33, \
+                assert source.frames[module][0]["firmware"] == 35, \
                     (module, source.frames[module][0])
+
+            # One tagged STOP per USB board must be confirmed separately by
+            # all four channels, not just the first wheel on each port.
+            stop = source.brake_for_keyboard()
+            assert stop['ok'], stop
+            assert wait_for(lambda: all(source.frames[m][0].get('brakeId') == stop['brakeId']
+                                        for m in MODULE_IDS)), \
+                {m: source.frames[m][0].get('brakeId') for m in MODULE_IDS}
 
             # Режим энкодера: сервер при открытии порта шлёт e1, иначе
             # прошивка отвечает «Сначала e1» и em 1 не применяется.
@@ -154,14 +244,30 @@ def test_backend_links_both_dual_modules_over_serial(dual_simulator, tmp_path):
                                             for m in MODULE_IDS)), \
                 {m: source.frames[m][0].get("encMode") for m in MODULE_IDS}
 
-            # Адресное руление уходит только своему колесу: FL получает цель,
-            # соседи на том же модуле и на заднем модуле остаются в нуле.
-            source.commands.put_nowait(b"w FL 12.5\n")
-            assert wait_for(lambda: abs((source.frames["FL"][0].get("tgt") or 0) - 12.5) < 0.01), \
-                source.frames["FL"][0]
-            for other in ("FR", "RL", "RR"):
-                assert (source.frames[other][0].get("tgt") or 0) == 0.0, \
-                    (other, source.frames[other][0])
+            # Exact direct values and direction travel through the real server,
+            # framed USB stream, firmware and checked per-wheel telemetry.
+            for module in MODULE_IDS:
+                result = source.drive_servo(75, module=module, direction="backward")
+                assert result["ok"], result
+                assert wait_for(lambda: source.frames[module][0].get('driveServoValue') == 75 and
+                                (source.frames[module][0].get('drivePercent') or 0) < 0), source.frames[module]
+                for other in MODULE_IDS:
+                    if other != module:
+                        assert source.frames[other][0].get('driveServoValue') == 0, (other, source.frames[other])
+                assert source.drive_servo(0, module=module)['ok']
+                assert wait_for(lambda: source.frames[module][0].get('driveServoValue') == 0), source.frames[module]
+
+            # Каждая адресная команда проходит реальный PC-маршрутизатор и
+            # прошивку; сосед по USB и другая плата не меняют свою цель.
+            expected = {mid: 0.0 for mid in MODULE_IDS}
+            for index, module in enumerate(MODULE_IDS, 1):
+                expected[module] = index * 5.0
+                source.commands.put_nowait(f"w {module} {expected[module]}\n".encode())
+                assert wait_for(lambda: abs((source.frames[module][0].get("tgt") or 0) - expected[module]) < 0.01), \
+                    source.frames[module][0]
+                for other in MODULE_IDS:
+                    assert abs((source.frames[other][0].get("tgt") or 0) - expected[other]) < 0.01, \
+                        (other, source.frames[other][0])
         finally:
             source._stop = True
             source._dispatch_wakeup.set()
