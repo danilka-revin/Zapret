@@ -31,6 +31,20 @@ def fast_line(backend, values=None):
     return checked(backend, payload)
 
 
+@pytest.mark.parametrize("module,role", [("FL", 1), ("FR", 2), ("RL", 3), ("RR", 4)])
+def test_fw31_opto_bit_is_reported_for_every_role(backend, module, role):
+    """Fast @F telemetry feeds each card; the per-wheel opto bit must survive parsing."""
+    values = fast_values()
+    values[0] = 31
+    values.insert(1, role)
+    values.append(0)  # fw26+ sensor angle, in centidegrees
+    active = backend.parse_master_line(fast_line(backend, values))
+    assert active["mod"] == module and active["opto"] is True
+    values[4] &= ~0x08
+    inactive = backend.parse_master_line(fast_line(backend, values))
+    assert inactive["mod"] == module and inactive["opto"] is False
+
+
 def test_compact_fields_match_the_checked_legacy_snapshot(backend):
     short = fast_line(backend)
     long = checked(backend,

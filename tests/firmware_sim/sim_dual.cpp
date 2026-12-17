@@ -18,6 +18,7 @@
 #include <sstream>
 #include <termios.h>
 #include <thread>
+#include <utility>
 #include <unistd.h>
 
 sim::Board board_front, board_rear;
@@ -124,9 +125,9 @@ static int run_check() {
 
   // 1. Роль и имена колёс: у ЗАДНЕГО модуля обязаны быть RL/RR, иначе обе
   //    платы заявят FL и сервер ловит «Два порта сообщают FL».
-  CHECK(has(board_front, "--- MODULE FRONT (FL+FR) fw30"),
+  CHECK(has(board_front, "--- MODULE FRONT (FL+FR) fw31"),
         "приветствие переднего модуля: %s", board_front.serial.output.c_str());
-  CHECK(has(board_rear, "--- MODULE REAR (RL+RR) fw30"),
+  CHECK(has(board_rear, "--- MODULE REAR (RL+RR) fw31"),
         "приветствие заднего модуля: %s", board_rear.serial.output.c_str());
 
   // 2. «em 1» без подключённых энкодеров прошивка должна была отклонять —
@@ -168,11 +169,31 @@ static int run_check() {
   check_fast_frame(board_front, "FRONT");
   check_fast_frame(board_rear, "REAR");
 
+  // Sensor channels must remain independent on both wheels per module:
+  // left opto is D18, right opto is D25; both active-low inputs must survive
+  // telemetry formatting for each role, not only the right-hand channels.
+  for (sim::Board* board : all_boards()) {
+    board->input_override_enabled[18] = true;
+    board->input_override_level[18] = LOW;
+    board->input_override_enabled[25] = true;
+    board->input_override_level[25] = LOW;
+  }
+  dual_front::send_tlm(dual_front::w[0]);
+  dual_front::send_tlm(dual_front::w[1]);
+  dual_rear::send_tlm(dual_rear::w[0]);
+  dual_rear::send_tlm(dual_rear::w[1]);
+  for (const auto& wheel : {std::pair<const sim::Board*, const char*>{&board_front, "FL"},
+                            {&board_front, "FR"}, {&board_rear, "RL"}, {&board_rear, "RR"}}) {
+    const std::string line = last_line(*wheel.first, (std::string("@TLM mod=") + wheel.second).c_str());
+    CHECK(line.find("opto=1") != std::string::npos,
+          "%s: LOW на его входе оптодатчика потерян в телеметрии: %s", wheel.second, line.c_str());
+  }
+
   // 5. Адресная команда: @Z отвечает ролью колеса (FL=1 … RR=4) и CRC.
   board_rear.serial.send("zq RR 4242");
   sim::run_for_ms(5);
   const std::string zack = last_line(board_rear, "@Z ");
-  CHECK(zack.rfind("@Z 30 4 4242 1 ", 0) == 0, "zq RR должен ответить ролью 4: %s",
+  CHECK(zack.rfind("@Z 31 4 4242 1 ", 0) == 0, "zq RR должен ответить ролью 4: %s",
         zack.c_str());
   CHECK(zack.size() > 5, "в @Z нет CRC: %s", zack.c_str());
 
