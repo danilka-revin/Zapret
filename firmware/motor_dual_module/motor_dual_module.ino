@@ -1,16 +1,14 @@
 /*
  * ============================================================================
- * Двухканальный моторный модуль Zapret fw31
+ * Двухканальный моторный модуль Zapret fw32
  * ============================================================================
- * Одна Arduino Mega 2560 управляет ДВУМЯ колёсами (руль + тяга).
- *   Передний модуль (FRONT): FL (передний левый) + FR (передний правый)
- *   Задний модуль  (REAR):  RL (задний левый)  + RR (задний правый)
+ * Одна Arduino Mega 2560 управляет двумя колесными каналами (руль + тяга).
+ * Платы физически зеркальны: FRONT CH1=FR, CH2=FL; REAR CH1=RL, CH2=RR.
+ * ПРАВЫЕ колёса FR/RR имеют зеркальное направление DIR тяги.
  *
- * ПРАВЫЕ колёса (FR, RR) имеют зеркальное направление DIR тяги.
- *
- * Распиновка одинакова для обоих типов модулей (см. docs/motor_modules_datasheet.md):
+ * Распиновка каналов одинакова (см. docs/motor_modules_datasheet.md):
  *   ┌─────────────────────────┬─────────────────────────┐
- *   │ КОЛЕСО 1 (левое)        │ КОЛЕСО 2 (правое)       │
+ *   │ КАНАЛ 1                 │ КАНАЛ 2                 │
  *   ├─────────────────────────┼─────────────────────────┤
  *   │ D6  TB6600 PUL          │ D9  TB6600 PUL          │
  *   │ D7  TB6600 DIR          │ D10 TB6600 DIR          │
@@ -62,7 +60,7 @@
 
 // Скорость порта и прочие константы
 #define SERIAL_BAUD               115200
-#define FIRMWARE_PROTOCOL         31     // fw31: исправлена настройка GPIO по границам массива
+#define FIRMWARE_PROTOCOL         32     // fw32: channel-to-wheel mapping matches mirrored boards
 #define SERIAL_LINE_CAPACITY      96
 #define FAST_TELEMETRY_PERIOD_MS  30     // @F каждые 30 мс
 #define FULL_TELEMETRY_PERIOD_MS  200    // @TLM каждые 200 мс
@@ -101,18 +99,21 @@
 #define ENCODER_GEAR              1.0f   // передаточное число (если редуктор)
 #define ENCODER_TICKS_PER_DEG     ((ENCODER_CPR * 4 * ENCODER_GEAR) / 360.0f)
 
-// Имена колёс модуля
+// Физическая ориентация плат: FRONT установлен зеркально относительно REAR.
+// Имена и инверсия тяги задаются по физическому колесу, не по номеру канала.
 #if MODULE_TYPE == FRONT
-  #define WHEEL1_NAME  "FL"
-  #define WHEEL2_NAME  "FR"
-  #define WHEEL2_INVERT_DIR 1   // FR зеркальный
+  #define WHEEL1_NAME  "FR"   // FRONT CH1 — переднее правое
+  #define WHEEL2_NAME  "FL"   // FRONT CH2 — переднее левое
+  #define WHEEL1_INVERT_DIR 1
+  #define WHEEL2_INVERT_DIR 0
 #else
-  #define WHEEL1_NAME  "RL"
-  #define WHEEL2_NAME  "RR"
+  #define WHEEL1_NAME  "RL"   // REAR CH1 — заднее левое
+  #define WHEEL2_NAME  "RR"   // REAR CH2 — заднее правое
+  #define WHEEL1_INVERT_DIR 0
   #define WHEEL2_INVERT_DIR 1
 #endif
 
-// Пины — колесо 1 (левое)
+// Пины — канал 1
 #define W1_STEP_PUL    6
 #define W1_STEP_DIR    7
 #define W1_STEP_ENA    8
@@ -124,7 +125,7 @@
 #define W1_ENC_CLK     2
 #define W1_ENC_DT      22
 
-// Пины — колесо 2 (правое)
+// Пины — канал 2
 #define W2_STEP_PUL    9
 #define W2_STEP_DIR    10
 #define W2_STEP_ENA    11
@@ -251,7 +252,7 @@ static void init_wheels() {
   init_wheel(w[0],
     W1_STEP_PUL, W1_STEP_DIR, W1_STEP_ENA, W1_OPTO,
     W1_BLDC_PWM, W1_BLDC_DIR, W1_BLDC_BRAKE, W1_BLDC_SC,
-    W1_ENC_CLK, W1_ENC_DT, false, WHEEL1_NAME);
+    W1_ENC_CLK, W1_ENC_DT, (WHEEL1_INVERT_DIR != 0), WHEEL1_NAME);
   init_wheel(w[1],
     W2_STEP_PUL, W2_STEP_DIR, W2_STEP_ENA, W2_OPTO,
     W2_BLDC_PWM, W2_BLDC_DIR, W2_BLDC_BRAKE, W2_BLDC_SC,

@@ -1,4 +1,4 @@
-"""Связь компьютера с двухканальными модулями fw31 (передний и задний).
+"""Связь компьютера с двухканальными модулями fw32 (передний и задний).
 
 Прошивка одна — ``firmware/motor_dual_module/motor_dual_module.ino``; тип платы
 задаёт ``MODULE_TYPE``, а готовые ``motor_dual_FRONT.ino`` / ``motor_dual_REAR.ino``
@@ -83,7 +83,7 @@ def test_dual_frames_are_accepted_by_the_backend(dual_simulator):
     full = {frame["mod"]: frame for line, frame in parsed if line.startswith("@TLM ")}
     assert set(full) == set(MODULE_IDS), full.keys()
     for module, frame in full.items():
-        assert frame["firmware"] == 31, (module, frame)
+        assert frame["firmware"] == 32, (module, frame)
         # Режим доводки включён командой em 1 — кадр обязан это показывать,
         # иначе set_enc_hold отвечает enc_mode_off и экран не включит удержание.
         assert frame["encMode"] is True, (module, frame)
@@ -138,7 +138,7 @@ def test_backend_links_both_dual_modules_over_serial(dual_simulator, tmp_path):
             assert not source.identity_fault, source.identity_fault
             assert source.serial_ready.is_set()
             for module in MODULE_IDS:
-                assert source.frames[module][0]["firmware"] == 31, \
+                assert source.frames[module][0]["firmware"] == 32, \
                     (module, source.frames[module][0])
 
             # Режим энкодера: сервер при открытии порта шлёт e1, иначе

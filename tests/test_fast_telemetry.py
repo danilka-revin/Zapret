@@ -32,7 +32,7 @@ def fast_line(backend, values=None):
 
 
 @pytest.mark.parametrize("module,role", [("FL", 1), ("FR", 2), ("RL", 3), ("RR", 4)])
-def test_fw31_opto_bit_is_reported_for_every_role(backend, module, role):
+def test_fw32_opto_bit_is_reported_for_every_role(backend, module, role):
     """Fast @F telemetry feeds each card; the per-wheel opto bit must survive parsing."""
     values = fast_values()
     values[0] = 31
