@@ -1,10 +1,10 @@
 /*
  * ============================================================================
- * Двухканальный моторный модуль Zapret fw32
+ * Двухканальный моторный модуль Zapret fw33
  * ============================================================================
  * Одна Arduino Mega 2560 управляет двумя колесными каналами (руль + тяга).
- * Платы физически зеркальны: FRONT CH1=FR, CH2=FL; REAR CH1=RL, CH2=RR.
- * ПРАВЫЕ колёса FR/RR имеют зеркальное направление DIR тяги.
+ * FRONT CH1=FL, CH2=FR; REAR CH1=RL, CH2=RR.
+ * Правые колёса FR/RR имеют зеркальное направление DIR тяги.
  *
  * Распиновка каналов одинакова (см. docs/motor_modules_datasheet.md):
  *   ┌─────────────────────────┬─────────────────────────┐
@@ -60,7 +60,7 @@
 
 // Скорость порта и прочие константы
 #define SERIAL_BAUD               115200
-#define FIRMWARE_PROTOCOL         32     // fw32: channel-to-wheel mapping matches mirrored boards
+#define FIRMWARE_PROTOCOL         33     // fw33: restore the verified physical left/right channel map
 #define SERIAL_LINE_CAPACITY      96
 #define FAST_TELEMETRY_PERIOD_MS  30     // @F каждые 30 мс
 #define FULL_TELEMETRY_PERIOD_MS  200    // @TLM каждые 200 мс
@@ -99,13 +99,13 @@
 #define ENCODER_GEAR              1.0f   // передаточное число (если редуктор)
 #define ENCODER_TICKS_PER_DEG     ((ENCODER_CPR * 4 * ENCODER_GEAR) / 360.0f)
 
-// Физическая ориентация плат: FRONT установлен зеркально относительно REAR.
-// Имена и инверсия тяги задаются по физическому колесу, не по номеру канала.
+// Роли каналов по проверенному физическому расположению колёс.
+// Направление тяги зеркалим по физической стороне, а не просто роли канала 2.
 #if MODULE_TYPE == FRONT
-  #define WHEEL1_NAME  "FR"   // FRONT CH1 — переднее правое
-  #define WHEEL2_NAME  "FL"   // FRONT CH2 — переднее левое
-  #define WHEEL1_INVERT_DIR 1
-  #define WHEEL2_INVERT_DIR 0
+  #define WHEEL1_NAME  "FL"   // FRONT CH1 — переднее левое
+  #define WHEEL2_NAME  "FR"   // FRONT CH2 — переднее правое
+  #define WHEEL1_INVERT_DIR 0
+  #define WHEEL2_INVERT_DIR 1
 #else
   #define WHEEL1_NAME  "RL"   // REAR CH1 — заднее левое
   #define WHEEL2_NAME  "RR"   // REAR CH2 — заднее правое
@@ -414,7 +414,8 @@ void start_steer(Wheel& wh, int32_t target, uint16_t period_us, uint8_t watch) {
   digitalWrite(wh.dir_pin, dir > 0 ? STEP_DIR_PLUS_LEVEL : STEP_DIR_MINUS_LEVEL);
   delayMicroseconds(10);
   uint16_t ticks = (period_us + TICK_US/2) / TICK_US;
-  if (ticks < 1) ticks = 1; if (ticks > 255) ticks = 255;
+  if (ticks < 1) ticks = 1;
+  if (ticks > 255) ticks = 255;
   noInterrupts();
   wh.step_dir = dir;
   wh.half_period_ticks = ticks;

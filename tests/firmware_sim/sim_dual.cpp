@@ -110,6 +110,21 @@ static void check_fast_frame(const sim::Board& board, const char* role) {
         role, fields, line.c_str());
 }
 
+static int last_fast_status(const sim::Board& board, int wanted_role) {
+  std::istringstream input(board.serial.output);
+  std::string line;
+  int found = -1;
+  while (std::getline(input, line)) {
+    if (line.rfind("@F ", 0) != 0) continue;
+    std::istringstream frame(line);
+    std::string tag;
+    int firmware = 0, role = 0, deg = 0, target = 0, status = -1;
+    frame >> tag >> firmware >> role >> deg >> target >> status;
+    if (frame && role == wanted_role) found = status;
+  }
+  return found;
+}
+
 static void check_full_frame(const sim::Board& board, const char* role, const char* wheel) {
   const std::string prefix = std::string("@TLM mod=") + wheel;
   const std::string line = last_line(board, prefix.c_str());
@@ -127,24 +142,24 @@ static int run_check() {
 
   // 1. Роль и имена колёс: у ЗАДНЕГО модуля обязаны быть RL/RR, иначе обе
   //    платы заявят FL и сервер ловит «Два порта сообщают FL».
-  CHECK(has(board_front, "--- MODULE FRONT (FR+FL) fw32"),
+  CHECK(has(board_front, "--- MODULE FRONT (FL+FR) fw33"),
         "приветствие переднего модуля: %s", board_front.serial.output.c_str());
-  CHECK(has(board_rear, "--- MODULE REAR (RL+RR) fw32"),
+  CHECK(has(board_rear, "--- MODULE REAR (RL+RR) fw33"),
         "приветствие заднего модуля: %s", board_rear.serial.output.c_str());
-  CHECK(std::strcmp(dual_front::w[0].name, "FR") == 0 &&
-        std::strcmp(dual_front::w[1].name, "FL") == 0,
-        "FRONT CH1/CH2 должны быть FR/FL");
+  CHECK(std::strcmp(dual_front::w[0].name, "FL") == 0 &&
+        std::strcmp(dual_front::w[1].name, "FR") == 0,
+        "FRONT CH1/CH2 должны быть FL/FR");
   CHECK(std::strcmp(dual_rear::w[0].name, "RL") == 0 &&
         std::strcmp(dual_rear::w[1].name, "RR") == 0,
         "REAR CH1/CH2 должны быть RL/RR");
   // Направление тяги зеркалится по физической стороне колеса, не номеру канала.
-  dual_front::set_drive(dual_front::w[0], 5);  // CH1=FR, правое
-  dual_front::set_drive(dual_front::w[1], 5);  // CH2=FL, левое
+  dual_front::set_drive(dual_front::w[0], 5);  // CH1=FL, левое
+  dual_front::set_drive(dual_front::w[1], 5);  // CH2=FR, правое
   dual_rear::set_drive(dual_rear::w[0], 5);    // CH1=RL, левое
   dual_rear::set_drive(dual_rear::w[1], 5);    // CH2=RR, правое
-  CHECK(board_front.level[4] == LOW && board_front.level[23] == HIGH &&
+  CHECK(board_front.level[4] == HIGH && board_front.level[23] == LOW &&
         board_rear.level[4] == HIGH && board_rear.level[23] == LOW,
-        "DIR тяги должен инвертироваться для FR/RR, не по CH2 обоих модулей");
+        "DIR тяги должен инвертироваться для физических правых колёс FR/RR");
   dual_front::set_drive(dual_front::w[0], 0); dual_front::set_drive(dual_front::w[1], 0);
   dual_rear::set_drive(dual_rear::w[0], 0); dual_rear::set_drive(dual_rear::w[1], 0);
 
@@ -206,12 +221,23 @@ static int run_check() {
     CHECK(line.find("opto=1") != std::string::npos,
           "%s: LOW на его входе оптодатчика потерян в телеметрии: %s", wheel.second, line.c_str());
   }
+  dual_front::send_fast_tlm(dual_front::w[0]);
+  dual_front::send_fast_tlm(dual_front::w[1]);
+  dual_rear::send_fast_tlm(dual_rear::w[0]);
+  dual_rear::send_fast_tlm(dual_rear::w[1]);
+  for (const auto& role : {std::pair<const sim::Board*, int>{&board_front, 1},
+                           {&board_front, 2}, {&board_rear, 3}, {&board_rear, 4}}) {
+    const int status = last_fast_status(*role.first, role.second);
+    CHECK(status >= 0 && (status & 0x08),
+          "роль %d: active-low оптодатчик не отмечен битом 0x08 в @F (status=%d)",
+          role.second, status);
+  }
 
   // 5. Адресная команда: @Z отвечает ролью колеса (FL=1 … RR=4) и CRC.
   board_rear.serial.send("zq RR 4242");
   sim::run_for_ms(5);
   const std::string zack = last_line(board_rear, "@Z ");
-  CHECK(zack.rfind("@Z 32 4 4242 1 ", 0) == 0, "zq RR должен ответить ролью 4: %s",
+  CHECK(zack.rfind("@Z 33 4 4242 1 ", 0) == 0, "zq RR должен ответить ролью 4: %s",
         zack.c_str());
   CHECK(zack.size() > 5, "в @Z нет CRC: %s", zack.c_str());
 
