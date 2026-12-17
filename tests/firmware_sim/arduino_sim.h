@@ -144,6 +144,9 @@ struct Board {
   const char* name = "";
   uint8_t level[80] = {0};
   uint8_t mode[80] = {0};
+  // Test-only external levels for inputs such as dual-module optos D18/D25.
+  bool input_override_enabled[80] = {false};
+  uint8_t input_override_level[80] = {HIGH};
   int analog[80] = {0};
   SimSerial serial;
   // --- Модуль датчиков: I²C, SPI и адресная лента ---------------------------
@@ -331,6 +334,7 @@ struct Board {
   }
 
   int digital_read(uint8_t pin) {
+    if (pin < 80 && input_override_enabled[pin]) return input_override_level[pin];
     if (pin == 18) return opto_active() ? LOW : HIGH;
     return level[pin];
   }
