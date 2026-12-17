@@ -137,12 +137,14 @@ def test_save_camera_settings_writes_four_keys_and_keeps_other_env(tmp_path, mon
     assert result["front_right"].endswith("fr-video-index0")
 
 
-def test_kiosk_unit_can_read_video_without_writable_code():
+def test_kiosk_unit_can_read_video_and_atomically_save_port_settings():
     root = Path(__file__).resolve().parents[1]
     service = (root / 'scripts/robot-kiosk.service').read_text()
     assert 'EnvironmentFile=-/opt/robot-control/.env' in service
     assert 'ProtectSystem=strict' in service
-    assert 'ReadWritePaths=/opt/robot-control/data /opt/robot-control/var' in service
+    # Atomic .env replacement requires the parent directory to be writable.
+    assert 'ReadWritePaths=/opt/robot-control' in service
+    assert 'ProtectHome=read-only' in service
     assert 'video' in next(s for s in service.splitlines() if s.startswith('SupplementaryGroups=')).split('=')[1].split()
 
 

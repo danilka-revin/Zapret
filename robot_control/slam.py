@@ -1064,7 +1064,9 @@ def make_source(mode: str = "auto", ports=None, master_role: str = "owner", devi
 
         def manual_ports():
             live = [p for p in manual_wheel_ports() if p]
-            values = live or list(static_ports)
+            # An explicitly cleared RC_WHEEL_PORTS must not resurrect the
+            # startup snapshot. Fall back only when no setting was supplied.
+            values = live if "RC_WHEEL_PORTS" in os.environ else list(static_ports)
             return [p for p in values if os.path.exists(p)]
 
         def prioritized_ports():

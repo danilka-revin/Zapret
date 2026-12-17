@@ -357,7 +357,9 @@ def proxy_devices(origin: str, *, operation: str = 'snapshot'):
              'confirm': '/api/devices/camera/confirm'}
     if operation not in paths:
         return jsonify(ok=False, error='Неизвестная операция'), 404
-    mutate = operation != 'snapshot'
+    # The ports inventory is a GET just like the snapshot; treating it as a
+    # mutation forwarded POST to the onboard kiosk and hid its serial ports.
+    mutate = operation not in {'snapshot', 'ports'}
     limit = 8192 if operation == 'save-ports' else 4096
     if mutate:
         if request.content_length is not None and request.content_length > limit:

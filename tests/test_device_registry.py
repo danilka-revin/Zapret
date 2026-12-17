@@ -383,6 +383,20 @@ def test_web_device_api_auth_csrf_and_fixed_onboard_proxy(client, operator, kios
     assert calls[-2][0] == 'http://owner.example:8090/api/devices/hint'
     assert calls[-1][0] == 'http://owner.example:8090/api/devices/camera/confirm'
     assert all('Cookie' not in headers for _, _, headers in calls)
+    # The remote UI reads serial candidates from this endpoint, not from the
+    # inventory snapshot. It must forward GET, not POST, to the kiosk.
+    from robot_control import device_ports
+    monkeypatch.setattr(device_ports, '_serial_options', lambda topology=None: [
+        {'port': '/dev/ttyUSB42', 'device': '/dev/ttyUSB42', 'exists': True}])
+    response = client.get('/api/devices/ports')
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert response.json['options']['serial'][0]['port'] == '/dev/ttyUSB42'
+    assert calls[-1][1] == 'GET' and calls[-1][0].endswith('/api/devices/ports')
+    # Saving remains a POST through the same endpoint (the malformed body is
+    # rejected by the real kiosk handler, not by the proxy).
+    response = client.post('/api/devices/ports', json={'invalid': True}, headers=good)
+    assert calls[-1][1] == 'POST' and calls[-1][0].endswith('/api/devices/ports')
+    assert response.status_code in (200, 400, 422)
 
 
 def test_web_peer_camera_paths_never_construct_a_second_owner(monkeypatch):

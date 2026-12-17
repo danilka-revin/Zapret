@@ -2528,8 +2528,19 @@ class LidarManager:
         # ROS 2 поднимаем первым: если он есть, драйвер лидара уже держит порт, и
         # USB-перебор не нужен вовсе (см. _ros_owns_lidar).
         self._start_ros()
-        self._thread = threading.Thread(target=self._serial_worker, daemon=True)
+        self._thread = threading.Thread(target=self._supervise_serial_worker, daemon=True)
         self._thread.start()
+
+    def _supervise_serial_worker(self) -> None:
+        """Keep the owner alive after an unexpected worker exit or exception."""
+        while not self._stop:
+            try:
+                self._serial_worker()
+            except Exception as exc:  # noqa: BLE001 — keep reconnecting after driver faults
+                log.exception("Лидар: поток чтения завершился с ошибкой; повторяю запуск")
+                self._set_status("ошибка потока лидара; повторный запуск", hint=str(exc), warn=True)
+            if not self._stop:
+                time.sleep(LIDAR_RESCAN_S)
 
     def _start_ros(self, force: bool = False) -> bool:
         """Поднимает подписку на ROS 2, если источник это допускает.

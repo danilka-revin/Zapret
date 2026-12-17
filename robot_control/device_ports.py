@@ -338,10 +338,9 @@ def write_env(values: dict[str, str], env_path: Path | None = None) -> Path:
         except FileNotFoundError:
             pass
     for key, value in values.items():
-        if value:
-            os.environ[key] = value
-        else:
-            os.environ.pop(key, None)
+        # Empty is an explicit reset, not an absent setting: consumers must
+        # not fall back to a stale startup assignment after a reset.
+        os.environ[key] = value
     return target
 
 

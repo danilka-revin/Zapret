@@ -1564,10 +1564,9 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
 
     def _kinect_assign(port):
         device_ports.save_role("kinect", port)
-        message = ("Kinect: %s. Привязка применится после перезапуска публикатора "
-                   "(systemd: sudo systemctl restart robot-kinect-depth)." %
-                   (port or "порт не назначен"))
-        return message, {"port": port, "applied": False, "restartRequired": True}
+        message = ("Kinect: %s. При включённом автозапуске публикатор перезапустится с новым назначением; "
+                   "проверьте появление кадров в статусе." % (port or "порт не назначен"))
+        return message, {"port": port, "applied": False, "restartRequired": False}
 
     def _bms_assign(port):
         result = bms_setup.apply_port(battery, port, operator_confirmed=True)
@@ -1640,7 +1639,11 @@ def create_kiosk_app(config: Config | None = None) -> Flask:
                 raise device_ports.PortError("Неизвестное устройство")
             with usb_assignment_lock:
                 if role == "wheels":
-                    ports = device_ports.save_wheels(body.get("ports") or [])
+                    raw_ports = body.get("ports")
+                    if (not isinstance(raw_ports, list) or len(raw_ports) > device_ports.WHEEL_SLOTS
+                            or any(not isinstance(item, str) for item in raw_ports)):
+                        raise device_ports.PortError("Укажите список из двух путей колёсных модулей")
+                    ports = device_ports.save_wheels(raw_ports)
                     message = "Порты колёс: %s. Роли FL/FR/RL/RR определит телеметрия плат." % (
                         ", ".join(p for p in ports if p) or "не назначены")
                     result = {"wheels": ports}
@@ -3457,6 +3460,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+_kinect_supervisor = None
+
+
+def stop_kinect_supervisor():
+    """Release the local publisher before shutdown or a SIGHUP exec restart."""
+    global _kinect_supervisor
+    supervisor, _kinect_supervisor = _kinect_supervisor, None
+    if supervisor is not None:
+        supervisor.stop()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(
@@ -3546,6 +3560,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         display = open_kiosk_screen(port, watch=watch, stop_event=stop_event,
                                     host=host)
 
+    # systemd owns its own PartOf=robot-kiosk Kinect unit. A manually started
+    # kiosk supervises one publisher itself, restarting it after failure and on
+    # every kiosk start. A display-only second invocation never reaches here.
+    global _kinect_supervisor
+    if not os.environ.get("INVOCATION_ID") and _env_flag("RC_KINECT_PUBLISHER_AUTOSTART", True):
+        from .kinect_supervisor import KinectSupervisor
+        _kinect_supervisor = KinectSupervisor(PROJECT_ROOT, port).start()
+
     _write_pid_file()
     log.info("экран робота (киоск) слушает http://%s:%s/ · источник: %s",
              host, port, cfg.slam_source)
@@ -3558,6 +3580,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         log.info("остановлено")
     finally:
         stop_event.set()
+        stop_kinect_supervisor()
         if display is not None:
             # Поток показа — демон: не дождавшись его, процесс вышел бы раньше,
             # чем окно киоска закрылось, и экран остался бы на мониторе.
