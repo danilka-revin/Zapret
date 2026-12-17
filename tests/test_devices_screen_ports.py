@@ -304,3 +304,12 @@ def test_camera_picker_never_reintroduces_v4l2_siblings(tmp_path):
     out = run_screen(tmp_path, ports=ports, snapshot=snapshot)
     assert out['camera']['values'] == [o['port'] for o in inputs]
     assert all('S/N SAME' in label for label in out['camera']['labels'][1:])
+
+
+def test_late_old_inventory_and_snapshot_do_not_undo_camera_reset(tmp_path):
+    old = ports_payload(extra_roles={'camera_FL': '/dev/video0'})
+    new = ports_payload(extra_roles={'camera_FL': ''})
+    out = run_actions(tmp_path, ports=old, newPorts=new, raceReset=True,
+                      cameraReset='camera_FL', cameraResetClicks=2)
+    assert out['actions']['inputAfterOldGet'] == ''
+    assert out['actions']['assignedAfterOldGet'] == 'не назначен — камера выключена'

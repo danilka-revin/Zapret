@@ -128,6 +128,7 @@ global.clearTimeout = () => {};
 
 /* --------------------------------------------------------------- ответы API */
 const calls = [];
+let resolveOldPorts = null;
 function reply(body, status) {
   const code = status || 200;
   return {ok: code < 400, status: code, json: async () => body};
@@ -140,7 +141,13 @@ global.fetch = async (url, options) => {
   if (/\/api\/control\/session$/.test(text)) {
     return {ok: false, status: 404, json: async () => ({ok: false})};
   }
-  if (/\/api\/devices\/ports/.test(text)) return reply(payload.ports || {ok: true, roles: {}});
+  if (/\/api\/devices\/ports/.test(text)) {
+    if (payload.raceReset && method === 'GET' && !resolveOldPorts) {
+      return await new Promise(resolve => { resolveOldPorts = () => resolve(reply(payload.ports)); });
+    }
+    if (payload.raceReset && method === 'POST') return reply({ok: true, ports: payload.newPorts});
+    return reply(payload.ports || {ok: true, roles: {}});
+  }
   if (/\/api\/devices/.test(text)) return reply(payload.snapshot || {ok: true, devices: []});
   if (/\/api\/sensor/.test(text)) return reply({ok: true});
   return reply({ok: true});
@@ -255,6 +262,12 @@ function foundRows() {
       await sleep(10);
     }
     actions.resetMessage = (cardButton(payload.cameraReset, 'hint-message') || {}).textContent || '';
+  }
+  if (payload.raceReset) {
+    if (resolveOldPorts) resolveOldPorts();
+    await sleep(20);
+    actions.assignedAfterOldGet = (cardButton(payload.cameraReset, 'assigned') || {}).textContent || '';
+    actions.inputAfterOldGet = byId('hint-' + payload.cameraReset).value;
   }
   result.actions = actions;
   result.posts = calls.filter((call) => call.method === 'POST');

@@ -5,13 +5,15 @@
 #     /etc/systemd/system/robot-kinect-depth.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now robot-kinect-depth
 #
-# Без выбранного порта, libfreenect или PyUSB wrapper завершится успешно,
-# не создавая демо-поток и не вызывая цикл перезапуска systemd.
+# Без выбранного порта, libfreenect или PyUSB повторяем попытку через 10 с;
+# демонстрационный поток при этом не создаётся.
 [Unit]
 Description=Zapret Kinect 360 depth publisher
 Documentation=https://github.com/danilka-revin/Zapret/blob/main/docs/AUTONOMY.md
 After=robot-kiosk.service
 Wants=robot-kiosk.service
+# A kiosk restart must also restart the depth publisher with fresh settings.
+PartOf=robot-kiosk.service robot-control.service
 
 [Service]
 Type=simple
@@ -20,7 +22,8 @@ User=robotctl
 Group=robotctl
 Environment=RC_SKIP_DEPS=1
 ExecStart=/opt/robot-control/scripts/kinect_depth.sh --foreground
-Restart=on-failure
+Restart=always
+RestartPreventExitStatus=3
 RestartSec=10
 StandardOutput=journal
 StandardError=journal

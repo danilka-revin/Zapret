@@ -7,7 +7,7 @@
 #   ./scripts/kinect_depth.sh --list-backends # диагностика: что установлено/нет
 #
 # Требует выбранный RC_KINECT_PORT, libfreenect и PyUSB/libusb; иначе
-# успешно завершится без потока, чтобы systemd не перезапускал пустой сервис.
+# завершится без потока; supervisor/systemd повторит попытку позднее.
 # Список доступных драйверов: ./scripts/kinect_depth_publisher.py --list-backends
 #
 # Остановка: ./scripts/stop.sh (или systemctl stop robot-kinect-depth).
@@ -29,15 +29,29 @@ read_env() {
   value="${value%\"}"; value="${value#\"}"
   printf '%s' "$value"
 }
-for key in RC_KINECT_PORT RC_ROS_PREFIX; do
-  if [[ -z "${!key:-}" ]]; then
-    value="$(read_env "$key")"
-    [[ -n "$value" ]] && export "$key=$value"
-  fi
-done
-unset key value
+# The UI persists its selection in this file, possibly after the kiosk's
+# environment was loaded. A saved value (including an empty one) wins over
+# that stale inherited environment on every publisher restart.
+PORTS_FILE="${RC_DEVICE_PORTS_FILE:-.env}"
+if [[ -f "$PORTS_FILE" ]] && grep -q '^RC_KINECT_PORT=' "$PORTS_FILE"; then
+  RC_KINECT_PORT="$(grep '^RC_KINECT_PORT=' "$PORTS_FILE" | tail -n 1 | cut -d= -f2-)"
+  RC_KINECT_PORT="${RC_KINECT_PORT%\"}"; RC_KINECT_PORT="${RC_KINECT_PORT#\"}"
+  RC_KINECT_PORT="${RC_KINECT_PORT%\'}"; RC_KINECT_PORT="${RC_KINECT_PORT#\'}"
+  export RC_KINECT_PORT
+elif [[ -z "${RC_KINECT_PORT:-}" ]]; then
+  RC_KINECT_PORT="$(read_env RC_KINECT_PORT)"
+  export RC_KINECT_PORT
+fi
+if [[ -z "${RC_ROS_PREFIX:-}" ]]; then
+  RC_ROS_PREFIX="$(read_env RC_ROS_PREFIX)"
+  export RC_ROS_PREFIX
+fi
 FOREGROUND=0
-[[ "${1:-}" == "--foreground" ]] && FOREGROUND=1
+REPLACE_LEGACY=0
+for arg in "$@"; do
+  [[ "$arg" == "--foreground" ]] && FOREGROUND=1
+  [[ "$arg" == "--replace-legacy" ]] && REPLACE_LEGACY=1
+done
 
 log() { printf '\033[1;32m[kinect]\033[0m %s\n' "$*"; }
 mkdir -p "$VAR_DIR"
@@ -66,13 +80,18 @@ if [[ "${1:-}" == "--list-backends" ]]; then
   exec "$PY" scripts/kinect_depth_publisher.py --list-backends
 fi
 
-if [[ "$FOREGROUND" -eq 0 && -f "$PIDFILE" ]]; then
+if [[ "$(read_env RC_KINECT_PUBLISHER_AUTOSTART)" == "0" ]]; then
+  log "автозапуск отключён через RC_KINECT_PUBLISHER_AUTOSTART=0."
+  exit 3
+fi
+
+if [[ ( "$FOREGROUND" -eq 0 || "$REPLACE_LEGACY" -eq 1 ) && -f "$PIDFILE" ]]; then
   pid="$(cat "$PIDFILE" 2>/dev/null || true)"
   running_port="$(cat "$PIDFILE.port" 2>/dev/null || true)"
   if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
     command="$(ps -p "$pid" -o args= 2>/dev/null || true)"
     if [[ "$command" == *scripts/kinect_depth_publisher.py* ]]; then
-      if [[ -n "${RC_KINECT_PORT:-}" && "$running_port" == "$RC_KINECT_PORT" ]]; then
+      if [[ "$REPLACE_LEGACY" -eq 0 && -n "${RC_KINECT_PORT:-}" && "$running_port" == "$RC_KINECT_PORT" ]]; then
         log "публикатор уже работает (pid $pid, $running_port)."
         exit 0
       fi
@@ -88,6 +107,18 @@ if [[ "$FOREGROUND" -eq 0 && -f "$PIDFILE" ]]; then
     fi
   fi
   rm -f "$PIDFILE" "$PIDFILE.port"
+fi
+
+# Foreground (systemd/kiosk supervisor) and legacy background launchers must
+# never open the same libfreenect device concurrently. FD 8 survives exec.
+if ! command -v flock >/dev/null 2>&1; then
+  log "нет flock: не могу безопасно защитить Kinect от двойного запуска."
+  exit 1
+fi
+exec 8>"$VAR_DIR/kinect-depth.lock"
+if ! flock -n 8; then
+  log "Kinect уже занят другим публикатором."
+  exit 0
 fi
 
 if [[ -z "${RC_KINECT_PORT:-}" ]]; then
@@ -108,12 +139,20 @@ if ! "$PY" -c 'import usb.core, usb.backend.libusb1; assert usb.backend.libusb1.
   exit 0
 fi
 
+TARGET_PORT="${RC_KINECT_TARGET_PORT:-$(read_env RC_KIOSK_PORT)}"
+TARGET_PORT="${TARGET_PORT:-8090}"
+if [[ ! "$TARGET_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$TARGET_PORT < 1 || 10#$TARGET_PORT > 65535 )); then
+  log "неверный порт киоска для Kinect."
+  exit 1
+fi
+TARGET_PORT=$((10#$TARGET_PORT))
+TARGET_URL="http://127.0.0.1:${TARGET_PORT}/api/kinect/depth"
 if [[ "$FOREGROUND" -eq 1 ]]; then
   log "публикатор глубины: $INSTALLED (foreground)."
-  exec "$PY" scripts/kinect_depth_publisher.py --source auto
+  exec "$PY" scripts/kinect_depth_publisher.py --source auto --url "$TARGET_URL"
 fi
 
-"$PY" scripts/kinect_depth_publisher.py --source auto >> "$LOGFILE" 2>&1 &
+"$PY" scripts/kinect_depth_publisher.py --source auto --url "$TARGET_URL" >> "$LOGFILE" 2>&1 &
 pid=$!
 echo "$pid" > "$PIDFILE"
 printf '%s\n' "$RC_KINECT_PORT" > "$PIDFILE.port"

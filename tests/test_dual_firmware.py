@@ -206,6 +206,7 @@ def test_backend_links_both_dual_modules_over_serial(dual_simulator, tmp_path):
         source = backend.MasterSource(auto_discovery=True,
                                       port_provider=lambda: list(ports),
                                       blocked_ports=lambda: set(),
+                                      manual_ports=True,
                                       # Автопоиск без общего замка USB запрещён:
                                       # даже неудачный open дергает DTR чужого
                                       # устройства. В тесте замок тривиальный.
@@ -268,6 +269,25 @@ def test_backend_links_both_dual_modules_over_serial(dual_simulator, tmp_path):
                 for other in MODULE_IDS:
                     assert abs((source.frames[other][0].get("tgt") or 0) - expected[other]) < 0.01, \
                         (other, source.frames[other][0])
+
+            # Removing a manual assignment must close the existing two-wheel
+            # link, not merely hide it in the UI; the other board stays owned.
+            stop_reasons = []
+            original_stop = source._discovery_stop
+            def record_stop(reason, **kwargs):
+                stop_reasons.append(reason)
+                return original_stop(reason, **kwargs)
+            source._discovery_stop = record_stop
+            front = ports.pop(0)
+            assert wait_for(lambda: 'FL' not in source.modules and 'FR' not in source.modules), source.modules
+            assert wait_for(lambda: any('FL, FR' in reason for reason in stop_reasons)), stop_reasons
+            assert wait_for(lambda: all(m in source.modules for m in ('RL', 'RR')))
+            assert front not in source.links
+            ports.insert(0, front)
+            assert wait_for(lambda: all(motors()[mid]['online'] for mid in MODULE_IDS)), source.modules
+            ports.clear()
+            assert wait_for(lambda: not source.modules and not source.links), source.modules
+            assert not source.serial_ready.is_set()
         finally:
             source._stop = True
             source._dispatch_wakeup.set()

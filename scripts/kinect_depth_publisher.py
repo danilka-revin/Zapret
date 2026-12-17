@@ -44,18 +44,27 @@ SYS_USB_ROOT = Path("/sys/bus/usb/devices")
 
 
 def configured_kinect_port() -> str:
-    """RC_KINECT_PORT from process environment or project .env."""
-    value = os.environ.get("RC_KINECT_PORT", "").strip()
-    if value:
-        return value
-    env_path = Path(__file__).resolve().parents[1] / ".env"
+    """Use the saved UI assignment, including a deliberate empty selection.
+
+    The kiosk may have inherited an old environment before the operator saved
+    a different port. The device assignment file is authoritative when it
+    contains the key; an environment-only installation remains supported.
+    """
+    root = Path(__file__).resolve().parents[1]
+    configured = os.environ.get("RC_DEVICE_PORTS_FILE", "").strip()
+    env_path = Path(configured) if configured else root / ".env"
+    if not env_path.is_absolute():
+        env_path = root / env_path
     try:
+        value = None
         for line in env_path.read_text(encoding="utf-8").splitlines():
             if line.startswith("RC_KINECT_PORT="):
-                return line.partition("=")[2].strip().strip("\\\"").strip("'")
+                value = line.partition("=")[2].strip().strip("\\\"").strip("'")
+        if value is not None:
+            return value
     except OSError:
         pass
-    return ""
+    return os.environ.get("RC_KINECT_PORT", "").strip()
 
 
 def usb_topology_for_port(port: str, sys_usb_root: Path = SYS_USB_ROOT) -> str:
@@ -338,7 +347,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--list-backends", action="store_true",
                         help="показать установленные драйверы и выйти")
     parser.add_argument("--url", default=DEFAULT_URL)
-    parser.add_argument("--usb-port", default=configured_kinect_port(),
+    parser.add_argument("--usb-port", default=None,
                         help="selected Kinect USB topology (default: RC_KINECT_PORT from .env)")
     parser.add_argument("--topic", default="/camera/depth/image_rect_raw")
     parser.add_argument("--unit", choices=("front", "rear"), default="front",
@@ -348,6 +357,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--once", action="store_true", help="отправить один кадр и выйти")
     args = parser.parse_args(argv)
+    watch_assignment = args.usb_port is None
+    if watch_assignment:
+        args.usb_port = configured_kinect_port()
 
     if args.list_backends:
         installed = detect_backends()
@@ -395,6 +407,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     frames = 0
     try:
         while True:
+            if source != "demo" and watch_assignment and configured_kinect_port() != args.usb_port:
+                print("Kinect: назначение порта изменилось; перезапускаю публикатор.", file=sys.stderr)
+                return 0  # Supervisor/systemd restarts with the newly saved assignment.
             samples, raw_w, raw_h = grab(source, args.topic, device_index=device_index)
             small = resample_u16(samples, raw_w, raw_h, args.width, args.height)
             reply = post(args.url, small, args.width, args.height, time.time(),

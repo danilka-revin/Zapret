@@ -10,7 +10,7 @@
     'lidar', 'kinect', 'printer', 'bms', 'sensors'];
   let busy = false, online = false, started = false;
   let portsData = null;
-  let portsRequest = null;
+  let portsRequest = null, portsRevision = 0;
   // Списки портов приходят из двух мест: /api/devices (USB-топология) и
   // /api/devices/ports (реальные /dev). Показываем объединение, без повторов.
   let snapshotOptions = null, portsOptions = null;
@@ -40,6 +40,9 @@
     if (!response.ok || !data || !data.ok) {
       throw new Error((data && (data.error || data.reason)) || 'Не удалось выполнить запрос (HTTP ' + response.status + ').');
     }
+    // Ignore any inventory GET that started before this successful mutation:
+    // its stale response must not visually undo a save/reset.
+    if (path === '/api/devices/ports') portsRevision += 1;
     return data;
   }
 
@@ -398,6 +401,8 @@
       body.appendChild(card.wheelNote);
     }
     if (role === 'lidar') {
+      const uartHint = element('p', 'detail', 'Для подключения нужен последовательный порт /dev/ttyUSB… или /dev/ttyACM…. Если адаптер виден только как USB без такого порта, проверьте питание, кабель и драйвер USB–UART в Linux.');
+      body.appendChild(uartHint);
       const instructions = element('p', 'detail', 'Молчащий LDS‑01/LDS‑02: назначьте его порт выше и проследите кабель физически. Запуск доступен только на бортовом экране и может включить вращение лидара.');
       card.lidarStart = element('button', 'confirm', 'Проверить и запустить LDS‑01');
       card.lidarStart.type = 'button';
@@ -563,11 +568,15 @@
   async function fetchPorts() {
     if (portsRequest) return portsRequest;
     const controller = new AbortController();
+    const revision = portsRevision;
     const timeout = setTimeout(() => controller.abort(), 5000);
     portsRequest = fetch('/api/devices/ports', {cache: 'no-store', signal: controller.signal})
       .then(response => response.ok ? response.json() : null)
-      .then(data => { if (data && data.ok) renderPorts(data); else portsOptions = null; })
-      .catch(() => { portsOptions = null; })
+      .then(data => {
+        if (revision !== portsRevision) return;
+        if (data && data.ok) renderPorts(data); else portsOptions = null;
+      })
+      .catch(() => { if (revision === portsRevision) portsOptions = null; })
       .finally(() => { clearTimeout(timeout); portsRequest = null; });
     return portsRequest;
   }
@@ -600,11 +609,8 @@
     if (save) save.addEventListener('click', () => { void commit(wheelSlotValues()); });
     if (clear) clear.addEventListener('click', () => {
       if (!window.confirm('Очистить оба порта колёсных модулей? Движение будет заблокировано.')) return;
-      for (let index = 1; index <= wheelSlotCount; index += 1) {
-        const input = $('wheel-slot-' + index);
-        if (input) { input.value = ''; delete input.dataset.dirty; }
-      }
-      void commit(wheelSlotValues().map(() => ''));
+      // Keep the current fields intact until the server confirms the reset.
+      void commit(Array(wheelSlotCount).fill(''));
     });
   }
 
@@ -658,7 +664,10 @@
     }
     card.detail.textContent = item.detail || '';
     if (card.assigned) {
-      const assigned = item.assignedPort || '';
+      // The inventory is authoritative for assignments. A delayed snapshot
+      // can still describe the old port after a successful save/reset.
+      const saved = portsData && portsData.roles && portsData.roles[card.role];
+      const assigned = saved ? (saved.port || '') : (item.assignedPort || '');
       card.assigned.textContent = assigned || (card.role.startsWith('wheel_')
         ? 'задаётся списком выше'
         : card.role.startsWith('camera_') ? 'не назначен — камера выключена' : 'не назначен');

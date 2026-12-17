@@ -3146,6 +3146,12 @@ class MasterSource:
             self._note_status("warn", "колёса: лидар использует порт — жду")
         self._refresh_auto_readiness()
 
+    def _manual_link_still_assigned(self, link):
+        if not self.auto_discovery or not getattr(self, "manual_ports", False):
+            return True
+        with self.lock:
+            return link.device in {os.path.realpath(p) for p in self.candidates}
+
     def _link_worker(self, link):
         """Passively identify a wheel before starting its command writer."""
         serial = self._serial
@@ -3195,6 +3201,8 @@ class MasterSource:
                 if link.module or link.modules or link in getattr(self, "_duplicate_links", ()):
                     break
                 raw = self._read_link_chunk(dev)
+                if not self._manual_link_still_assigned(link):
+                    raise OSError("назначение USB-порта колёс снято или изменено")
                 if raw:
                     self._link_bytes(link, raw)
             if (link.module is None and not link.modules and not link.legacy_wheel
@@ -3233,6 +3241,8 @@ class MasterSource:
             next_tag = last_telemetry + self.TAG_REFRESH_S
             while not self._stop:
                 raw = self._read_link_chunk(dev)
+                if not self._manual_link_still_assigned(link):
+                    raise OSError("назначение USB-порта колёс снято или изменено")
                 if (self.auto_discovery and
                         (os.path.realpath(link.path) != link.device or
                          self._device_fingerprint(link.path) != link.fingerprint)):
@@ -3262,7 +3272,7 @@ class MasterSource:
                     dev.close()
                 except Exception:         # noqa: BLE001 — порт уже мёртв
                     pass
-            lost_module = None
+            lost_modules = set()
             stop_begun = False
             with self._commands_lock:
                 with self.lock:
@@ -3279,20 +3289,20 @@ class MasterSource:
                     for m in lost_modules:
                         self.modules.pop(m, None)
                         self.frames.pop(m, None)
-                    lost_module = lost_modules.pop() if len(lost_modules) == 1 else None
                     if not self.modules:
                         self.serial_ready.clear()
                         self.port = None
-                if lost_module and not self._stop and self.auto_discovery:
-                    self._begin_discovery_stop_locked("колесо %s: связь потеряна" % lost_module)
+                lost_label = ", ".join(sorted(lost_modules))
+                if lost_modules and not self._stop and self.auto_discovery:
+                    self._begin_discovery_stop_locked("колёса %s: связь потеряна" % lost_label)
                     stop_begun = True
             if stop_begun:
-                # A lost auto-identified link invalidates the routing snapshot;
-                # stop steering as well as traction before trying any new port.
-                self._discovery_stop("колесо %s: связь потеряна" % lost_module, begun=True)
-            elif lost_module and not self._stop and not self.auto_discovery:
+                # A dual link loses two wheels at once; both must invalidate
+                # routing and stop the remaining board just like a single loss.
+                self._discovery_stop("колёса %s: связь потеряна" % lost_label, begun=True)
+            elif lost_modules and not self._stop and not self.auto_discovery:
                 self._cancel_maneuver("module_offline")
-                if self._brake_for_lost_module(lost_module):
+                if any([self._brake_for_lost_module(module) for module in lost_modules]):
                     self._brake_all()
             if writer is not None:
                 writer.join(timeout=0.5)
@@ -3306,8 +3316,8 @@ class MasterSource:
                 # Порт потерян: снимаем отметку, иначе лидар считал бы его чужим,
                 # даже если на место колеса воткнули лидар.
                 self._tag(link.path, on=False)
-            if lost_module and not self._stop:
-                self._note_status("warn", "колесо %s: порт %s пропал" % (lost_module, link.path))
+            if lost_modules and not self._stop:
+                self._note_status("warn", "колёса %s: порт %s пропал" % (lost_label, link.path))
             self._refresh_auto_readiness()
 
     def _reader(self):

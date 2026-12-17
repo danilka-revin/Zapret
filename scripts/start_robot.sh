@@ -230,19 +230,10 @@ else
   KIOSK_PID=$!
 fi
 
-# --- Kinect 360: публикатор глубины поднимается сам ------------------------- #
-# По умолчанию включено, но kinect_depth.sh сам проверяет выбранный USB-порт и freenect:
-# без freenect/openni2/rclpy он спокойно выйдет, не подсовывая демо-кадр.
+# Kinect is owned by the kiosk's supervisor (or robot-kinect-depth under
+# systemd). Do not start an untracked second publisher from this launcher.
 if [[ "${RC_KINECT_PUBLISHER_AUTOSTART:-1}" == "1" ]]; then
-  for _ in $(seq 1 30); do
-    health "$KIOSK_PORT" && break
-    sleep 1
-  done
-  if health "$KIOSK_PORT"; then
-    ./scripts/kinect_depth.sh || log "⚠ Kinect: публикатор не запущен — проверьте var/kinect-depth.log."
-  else
-    log "⚠ Kinect: киоск 8090 не ответил за 30 с — публикатор не запущен."
-  fi
+  log "Kinect: запуск и повторные попытки выполняет бортовой сервер / systemd (var/kinect-depth.log)."
 else
   log "Kinect: автозапуск публикатора выключен (RC_KINECT_PUBLISHER_AUTOSTART=0)."
 fi
