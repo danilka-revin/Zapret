@@ -47,6 +47,15 @@ def dual_simulator(tmp_path_factory):
     return binary
 
 
+def test_setup_io_loops_use_array_element_counts():
+    """sizeof(array) is bytes on Mega: byte-count loops run off the pin arrays."""
+    source = (ROOT / "firmware" / "motor_dual_module" / "motor_dual_module.ino").read_text()
+    assert "i<sizeof(outs) / sizeof(outs[0])" in source
+    assert "i<sizeof(ins) / sizeof(ins[0])" in source
+    assert "i<sizeof(outs);" not in source
+    assert "i<sizeof(ins);" not in source
+
+
 def test_dual_module_names_roles_and_commands(dual_simulator):
     """Симулятор обеих плат: роль, имена колёс, e/em/eh, zq-ACK и адресное w."""
     result = subprocess.run([str(dual_simulator), "check"],

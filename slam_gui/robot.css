@@ -2176,6 +2176,70 @@ body[data-remote-view="motors"] .remote-drive-panel { grid-column: 1 / -1; }
 body[data-remote-view="motors"] .remote-drive-actions { grid-template-columns: repeat(3, 1fr); margin-top: 8px; }
 body[data-remote-view="motors"] .remote-drive-panel small { display: block; margin-top: 8px; color: var(--muted); }
 
+/* Remote motor console: tablet-first touch targets, useful in both orientations.
+   Keep this scoped to the remote page so the onboard desktop console is unchanged. */
+body[data-remote-view="motors"] {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+body[data-remote-view="motors"] button,
+body[data-remote-view="motors"] input[type="range"] {
+  touch-action: manipulation;
+}
+body[data-remote-view="motors"] [data-remote-drive] {
+  min-height: 60px;
+  font-size: clamp(16px, 2.2vw, 21px);
+  font-weight: 800;
+  user-select: none;
+  -webkit-user-select: none;
+}
+body[data-remote-view="motors"] [data-remote-stop] {
+  min-height: 64px;
+  font-size: clamp(18px, 2.5vw, 24px);
+  font-weight: 900;
+  touch-action: none;
+}
+body[data-remote-view="motors"] input[type="range"] {
+  min-height: 36px;
+  accent-color: var(--accent);
+}
+@media (min-width: 700px) and (max-width: 1100px) {
+  body[data-remote-view="motors"] .remote-drive-panel {
+    position: sticky;
+    top: 8px;
+    z-index: 12;
+    padding: clamp(14px, 2vw, 24px);
+    border: 1px solid var(--line-2);
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--panel) 94%, transparent);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+    backdrop-filter: blur(12px);
+  }
+  body[data-remote-view="motors"] .remote-drive-actions {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(140px, .8fr);
+    gap: 12px;
+  }
+  body[data-remote-view="motors"] .remote-drive-panel .traction-speed {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 8px 16px;
+    font-size: 16px;
+  }
+  body[data-remote-view="motors"] .remote-drive-panel .traction-speed input { grid-column: 1 / -1; width: 100%; }
+  body[data-remote-view="motors"] .steer-card {
+    min-width: 0;
+    padding: clamp(12px, 1.8vw, 20px);
+  }
+  body[data-remote-view="motors"] .steer-actions button { min-height: 48px; }
+}
+@media (orientation: landscape) and (max-height: 600px) {
+  body[data-remote-view="motors"] .remote-drive-panel { padding: 10px 14px; }
+  body[data-remote-view="motors"] .remote-drive-actions { margin-top: 4px; }
+  body[data-remote-view="motors"] [data-remote-drive],
+  body[data-remote-view="motors"] [data-remote-stop] { min-height: 50px; }
+}
+
 /* Full zero: a modal calibration workflow, not another drive control. */
 .full-zero-open-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .btn-steer--full-zero { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 800; }
