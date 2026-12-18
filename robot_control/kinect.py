@@ -349,7 +349,9 @@ class KinectDepthService:
     def consume(self) -> Optional[tuple[list[dict[str, float]], float]]:
         """Отдать кадр в карту ровно один раз (по метке времени)."""
         with self._lock:
-            if not self._points or self._stamp == self._consumed_stamp:
+            age = self._clock() - self._received_at
+            if (not self._points or self._stamp == self._consumed_stamp or
+                    age < 0 or age > float(self._spec["max_age_s"])):
                 return None
             self._consumed_stamp = self._stamp
             return list(self._points), self._stamp

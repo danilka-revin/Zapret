@@ -119,7 +119,7 @@ STRIP_MODES = ("auto", "off", "floor", "wave")
 
 #: Пределы физических углов: pitch ограничен ±90°, roll из atan2 — ±180°.
 #: Кадр за ними считаем испорченным, а не просто странным.
-HEADING_RANGE = (-36000, 36000)
+HEADING_RANGE = (0, 35999)
 PITCH_RANGE = (-9001, 9001)
 # atan2(ay, az) возвращает крен во всём диапазоне [-180°, 180°].
 ROLL_RANGE = (-18000, 18000)
@@ -202,6 +202,11 @@ def parse_telemetry(line: str) -> dict[str, Any]:
     if closed not in (0, 1, None):
         raise SensorFrameError("doorclosed=%d вне пределов" % closed)
     heading = _int(fields, "hdg")
+    # Старые fw3–6 печатали uint16-курс как signed int16: 32768…35999
+    # превращался в -32768…-29537. CRC уже проверен; исправляем только
+    # возможный диапазон переполнения, остальные отрицательные значения — ошибка.
+    if -32768 <= heading <= -29537:
+        heading += 65536
     pitch = _int(fields, "pitch")
     roll = _int(fields, "roll")
     if not HEADING_RANGE[0] <= heading <= HEADING_RANGE[1]:
@@ -523,6 +528,7 @@ class SensorModule:
         self._frames = 0
         self._bad_frames = 0
         self._error: str | None = None
+        self._telemetry_error: str | None = None
         self._transport_failed = False
         self._telemetry_epoch_valid = True
         self._last_ack: dict[str, Any] | None = None
@@ -544,7 +550,7 @@ class SensorModule:
             if self._serial is not None:
                 return
             self._serial = self._serial_factory(
-                self.port, self.baudrate, timeout=0.2,
+                self.port, self.baudrate, timeout=0.2, write_timeout=0.5,
             )
             self._error = None
 
@@ -637,6 +643,8 @@ class SensorModule:
             with self._lock:
                 self._bad_frames += 1
                 self._error = str(exc)
+                if line.strip().startswith(TELEMETRY_PREFIX):
+                    self._telemetry_error = str(exc)
             return None
         if frame is None:
             return None
@@ -647,6 +655,7 @@ class SensorModule:
                 self._transport_failed = False
                 self._error = None
             if frame["kind"] == "telemetry":
+                self._telemetry_error = None
                 self._telemetry_epoch_valid = True
                 self._state = frame
                 self._state_at = now
@@ -706,7 +715,9 @@ class SensorModule:
                 data = (text + "\r\n").encode("ascii")
                 if port.write(data) != len(data):
                     raise OSError("команда записана в порт не полностью")
-                port.flush()
+                # write() передаёт байты в драйвер с ограниченным таймаутом.
+                # flush()/tcdrain может зависнуть на неисправном USB бесконечно
+                # под общим lock и заблокировать состояние и команды.
         except Exception as exc:
             self._disconnect(port, exc)
             raise
@@ -772,7 +783,7 @@ class SensorModule:
                 "protocol": frame["protocol"] if frame else SENSOR_PROTOCOL,
                 "frames": self._frames,
                 "badFrames": self._bad_frames,
-                "error": self._error,
+                "error": self._error if self._transport_failed else (self._telemetry_error or self._error),
                 "ageMs": int(age * 1000) if age is not None else None,
                 "stale": age is not None and (self._transport_failed or not self._telemetry_epoch_valid or age > STALE_AFTER_S),
                 "lastAck": dict(self._last_ack) if self._last_ack else None,
