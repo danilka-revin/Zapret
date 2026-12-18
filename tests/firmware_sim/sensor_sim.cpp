@@ -1212,6 +1212,15 @@ static void scenario_link_timeout() {
   const std::string frame = telemetry(mark, 500);
   CHECK(field(frame, "link") == 0, "в телеметрии link=0: %s", frame.c_str());
 
+  // Сервер шлёт ping каждые 3 с: связь сохраняется дольше 10 с.
+  for (int i = 0; i < 5; ++i) {
+    send("ping");
+    run(3000);
+    CHECK(sensors::link_ok, "ping поддерживает связь после %d секунд", (i + 1) * 3);
+  }
+  run((double)sensors::LINK_TIMEOUT_MS + 500);
+  CHECK(!sensors::link_ok, "при настоящем обрыве ping таймаут остаётся активен");
+
   // Свет при потере связи не гаснет: робота нельзя оставить без фар.
   send("ping");
   run(100);

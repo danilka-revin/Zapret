@@ -1124,3 +1124,120 @@ def test_autonomy_rejects_old_or_failed_imu():
     assert imu_snapshot(base)["fresh"] is True
     assert imu_snapshot({**base, "protocol": 5})["fresh"] is False
     assert imu_snapshot({**base, "errorsMask": 1})["fresh"] is False
+
+
+def _wait_for_sensor(predicate, timeout=2.0):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return bool(predicate())
+
+
+def test_sensor_reader_heartbeats_beyond_firmware_link_timeout():
+    """Виртуальные 30 секунд: сервер поддерживает link и не шлёт другие команды."""
+    port = FakeSerial()
+    clock = FakeClock()
+    module = sm.SensorModule('/dev/ttyACM1', serial_factory=lambda *a, **k: port, clock=clock)
+    module.start()
+    try:
+        assert _wait_for_sensor(lambda: len(port.written) == 1)
+        assert port.written == [b'ping\r\n']
+        for second in range(3, 31, 3):
+            clock.now = second
+            assert _wait_for_sensor(lambda: len(port.written) == 1 + second // 3)
+        assert set(port.written) == {b'ping\r\n'}
+    finally:
+        module.stop()
+    before = list(port.written)
+    clock.now = 100
+    assert port.written == before
+
+
+def test_partial_serial_lines_crc_and_resynchronization():
+    port = FakeSerial()
+    line = (telemetry(hdg=1234) + '\r\n').encode('ascii')
+    port.incoming.extend([line[:12], line[12:-4], line[-4:],
+                          b'x' * (sm.MAX_SERIAL_LINE_BYTES + 10), b'junk\n',
+                          (telemetry(hdg=2500) + '\r\n').encode('ascii')])
+    module = sm.SensorModule('/dev/ttyACM1', serial_factory=lambda *a, **k: port)
+    module.start()
+    try:
+        assert _wait_for_sensor(lambda: module.state()['heading'] == 25.0)
+        assert module.state()['badFrames'] == 0
+        assert module.state()['frames'] == 2
+    finally:
+        module.stop()
+
+
+def test_write_failure_invalidates_recent_telemetry_and_recovers():
+    class FailingWrite(FakeSerial):
+        def write(self, data):
+            raise OSError('кабель отключён')
+    broken = FailingWrite()
+    module, _, _ = make_module(broken)
+    module.feed(telemetry())
+    assert module.state()['ok']
+    with pytest.raises(OSError):
+        module.buzz()
+    assert broken.closed
+    assert not module.state()['connected'] and not module.state()['ok']
+    assert 'кабель отключён' in module.state()['error']
+    module.feed(frame('@ACK id=12 cmd=ping ok=1 t=100'))
+    assert module.state()['connected'] and not module.state()['ok']
+    assert module.state()['stale']  # старые показания не становятся свежими из-за ACK
+    module.feed(telemetry(hdg=1200))
+    assert module.state()['ok'] and module.state()['error'] is None
+
+
+def test_ping_ack_confirms_communication_without_flooding_events():
+    module, _, _ = make_module()
+    module.feed(frame('@ACK id=10 cmd=ping ok=1 t=100'))
+    assert module.state()['connected'] and module.state()['connectionSource'] == 'ack'
+    assert module.state()['events'] == []
+    module.feed(frame('@ACK id=11 cmd=buzz ok=1 t=101'))
+    assert len(module.state()['events']) == 1
+
+
+def test_real_pty_recovers_after_usb_unplug_and_replug(tmp_path):
+    """Настоящий pyserial: обрыв PTY и повторное открытие того же by-id пути."""
+    import os
+    import select
+    import time
+    pytest.importorskip('serial')
+    if not hasattr(os, 'openpty'):
+        pytest.skip('нет POSIX PTY')
+    first, slave = os.openpty()
+    device = tmp_path / 'sensor-by-id'
+    device.symlink_to(os.ttyname(slave))
+    module = sm.SensorModule(str(device)).start()
+    second = None
+    try:
+        readable, _, _ = select.select([first], [], [], 3)
+        assert readable and b'ping\r\n' in os.read(first, 1024)
+        line = (telemetry(hdg=1000, link=1) + '\r\n').encode('ascii')
+        os.write(first, line[:20])
+        time.sleep(0.25)  # реальный таймаут readline, часть строки ещё не кадр
+        assert module.state()['frames'] == 0
+        os.write(first, line[20:])
+        assert _wait_for_sensor(lambda: module.state()['ok'])
+        os.close(first)
+        first = None
+        os.close(slave)
+        slave = None
+        assert _wait_for_sensor(lambda: not module.state()['connected'])
+        second, slave = os.openpty()
+        device.unlink()
+        device.symlink_to(os.ttyname(slave))
+        readable, _, _ = select.select([second], [], [], 4)
+        assert readable and b'ping\r\n' in os.read(second, 1024)
+        assert not module.state()['ok']  # один открытый порт — ещё не телеметрия
+        os.write(second, (telemetry(hdg=2300, link=1) + '\r\n').encode('ascii'))
+        assert _wait_for_sensor(lambda: module.state()['ok'] and module.state()['heading'] == 23.0)
+    finally:
+        module.stop()
+        for fd in (first, second, slave):
+            if fd is not None:
+                os.close(fd)

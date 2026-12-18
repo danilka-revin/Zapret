@@ -93,6 +93,10 @@
     if (configured === false) {
       title = 'не подключён';
       sub = 'Модуль датчиков не настроен: задайте RC_SENSOR_PORT в .env';
+    } else if (ok && data.linkOk === false) {
+      tone = 'warn';
+      title = 'нет приёма команд';
+      sub = 'Телеметрия приходит, но плата не получала команды; проверьте USB-связь';
     } else if (ok) {
       tone = 'live';
       title = 'на связи';
@@ -105,7 +109,8 @@
     } else if (data.stale) {
       tone = 'warn';
       title = 'данные устарели';
-      sub = 'Последний кадр старше двух секунд — команды могут не дойти';
+      sub = 'Нет свежей телеметрии — команды могут не дойти';
+      if (data.error) sub += ' · ' + String(data.error);
     } else if (data.error) {
       // Сервер не ответил вовсе (configured неизвестен) — это не «ошибка порта».
       title = configured === true ? 'ошибка порта' : 'нет связи';

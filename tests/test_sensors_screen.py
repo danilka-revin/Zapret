@@ -548,3 +548,15 @@ def test_attitude_tracks_angles_and_hides_untrusted_readings(tmp_path):
         assert result["attitude"]["known"] == "0"
         assert result["attitude"]["rollValue"] == "—"
     assert "прошивка" in run_screen(screen(protocol=5), tmp_path)["attitude"]["status"]
+
+
+def test_unidirectional_link_is_not_shown_as_fully_connected(tmp_path):
+    out = run_screen(screen(linkOk=False), tmp_path)
+    assert out["status"]["tone"] == "warn"
+    assert "команд" in out["status"]["title"]
+    assert "Телеметрия" in out["status"]["sub"]
+
+
+def test_disconnected_transport_reason_is_visible_with_stale_data(tmp_path):
+    out = run_screen(screen(ok=False, connected=False, stale=True, error="USB отвалился"), tmp_path)
+    assert "USB отвалился" in out["status"]["sub"]
