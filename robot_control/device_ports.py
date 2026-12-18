@@ -126,7 +126,7 @@ OWNER_TITLES: dict[str, str] = {
     "sensors": "модуль датчиков",
 }
 
-SERIAL_RE = re.compile(r"^/dev/(?:tty(?:USB|ACM|AMA)\d+|serial/by-(?:id|path)/[A-Za-z0-9_.:+-]+)$")
+SERIAL_RE = re.compile(r"^/dev/(?:tty[A-Za-z][A-Za-z0-9_-]*\d+|serial/by-(?:id|path)/[A-Za-z0-9_.:+-]+)$")
 VIDEO_RE = re.compile(r"^/dev/(?:video\d+|v4l/by-(?:id|path)/[A-Za-z0-9_.:+-]+)$")
 USB_RE = re.compile(r"^(?:usb:\d+-\d+(?:\.\d+)*|/dev/bus/usb/\d{3}/\d{3})$")
 KIND_PATTERNS = {"serial": SERIAL_RE, "video": VIDEO_RE, "usb": USB_RE}
@@ -374,7 +374,7 @@ def save_role(role: str, port: str, env_path: Path | None = None) -> str:
 #   «только USB» — там остаются те, что адресуются исключительно топологией
 #   (Kinect).
 
-SERIAL_NODE_RE = re.compile(r"^/dev/tty(?:USB|ACM)\d+$")
+SERIAL_NODE_RE = re.compile(r"^/dev/tty(?:USB|ACM|CH343USB|CH341USB|XRUSB)\d+$")
 
 
 def _usb_port_key(value: str) -> tuple:
@@ -504,10 +504,22 @@ def _serial_options(topology: dict | None = None) -> list[dict[str, Any]]:
              "index": "", "byId": "", "byPath": "", "connection": "",
              "exists": os.path.exists(real)})
 
-    for real in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")):
+    for real in sorted(path for prefix in ("ttyUSB", "ttyACM", "ttyCH343USB", "ttyCH341USB", "ttyXRUSB")
+                       for path in glob.glob("/dev/" + prefix + "*") if SERIAL_NODE_RE.fullmatch(path)):
         add({"port": real, "device": real, "name": "последовательный порт",
              "usbPort": "", "vidPid": "", "index": "", "byId": "", "byPath": "",
              "connection": "", "exists": True})
+
+    # Some USB-UART drivers use nonstandard tty names. Preserve existing udev
+    # serial aliases even when pyserial/sysfs cannot classify the underlying node.
+    for alias in sorted(glob.glob("/dev/serial/by-id/*") + glob.glob("/dev/serial/by-path/*")):
+        if not SERIAL_RE.fullmatch(alias) or not os.path.exists(alias):
+            continue
+        real = _real(alias)
+        add({"port": alias, "device": real, "name": "USB-UART (проверьте устройство)",
+             "usbPort": "", "vidPid": "", "index": "",
+             "byId": alias if "/by-id/" in alias else "",
+             "byPath": alias if "/by-path/" in alias else "", "connection": "", "exists": True})
 
     # Назначенное, но отключённое: видно как «не подключено», а не пропадает.
     for value in _assigned_serial_ports():

@@ -409,3 +409,40 @@ def test_wheel_api_rejects_malformed_slots_without_changing_assignment(kiosk_cli
     response = kiosk_client.post('/api/devices/ports', json={'role': 'wheels', 'ports': bad}, headers=headers)
     assert response.status_code == 400
     assert kiosk_client.get('/api/devices/ports').json['wheels']['slots'] == [SERIAL_A, '']
+
+
+def test_usb_uart_driver_names_are_selectable_without_autoprobing(monkeypatch):
+    import types
+    import serial.tools.list_ports as list_ports
+    entries = [types.SimpleNamespace(device=path, hwid='USB VID:PID=1A86:55D4',
+                                     manufacturer='QinHeng', product='UART',
+                                     location='1-4:1.0', description='UART')
+               for path in ('/dev/ttyCH343USB0', '/dev/ttyXRUSB1', '/dev/ttyCUSTOM2')]
+    monkeypatch.setattr(list_ports, 'comports', lambda: entries)
+    choices = ports._serial_options({'available': True, 'devices': []})
+    for path in ('/dev/ttyCH343USB0', '/dev/ttyXRUSB1', '/dev/ttyCUSTOM2'):
+        assert any(item['port'] == path for item in choices)
+        assert ports.validate('lidar', path) == path
+    with pytest.raises(ports.PortError):
+        ports.validate('lidar', '/dev/../../etc/passwd')
+
+
+def test_serial_alias_survives_when_driver_node_is_unknown(monkeypatch):
+    no_pyserial(monkeypatch)
+    link = '/dev/serial/by-id/usb-lidar'
+    monkeypatch.setattr(ports.glob, 'glob', lambda pattern: [link] if pattern == '/dev/serial/by-id/*' else [])
+    monkeypatch.setattr(ports.os.path, 'exists', lambda path: path == link)
+    monkeypatch.setattr(ports, '_real', lambda path: '/dev/ttyCUSTOM0' if path == link else path)
+    choices = ports._serial_options({'available': True, 'devices': []})
+    assert [item['port'] for item in choices] == [link]
+    assert ports.validate('lidar', link) == link
+
+
+def test_lidar_assignment_is_saved_in_same_ports_file(kiosk_client):
+    response = kiosk_client.post('/api/devices/ports', json={'role': 'lidar', 'port': SERIAL_A},
+                                 headers={'X-Robot-Control': 'devices'})
+    assert response.status_code == 200, response.get_json()
+    target = Path(os.environ['RC_DEVICE_PORTS_FILE'])
+    assert 'RC_LIDAR_PORT=' + SERIAL_A in target.read_text()
+    assert response.json['ports']['roles']['lidar']['port'] == SERIAL_A
+    assert kiosk_client.application.extensions['rc_lidar'] is None  # test mode: no hardware opened

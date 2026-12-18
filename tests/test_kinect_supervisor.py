@@ -111,3 +111,24 @@ def test_systemd_kinect_follows_both_server_restarts():
     # project under /home must remain visible to the systemd service.
     assert 'ReadWritePaths=/opt/robot-control' in kiosk
     assert 'ProtectHome=read-only' in kiosk
+
+
+def test_kiosk_starts_kinect_supervisor_even_with_systemd_environment(monkeypatch):
+    import robot_control.kiosk_app as kiosk
+    import robot_control.kinect_supervisor as ks
+    calls = []
+    class FakeSupervisor:
+        def __init__(self, root, port):
+            calls.append(port)
+        def start(self):
+            return self
+        def stop(self):
+            calls.append('stop')
+    monkeypatch.setattr(ks, 'KinectSupervisor', FakeSupervisor)
+    monkeypatch.setattr(kiosk, '_kinect_supervisor', None)
+    monkeypatch.setenv('INVOCATION_ID', 'user-session-not-kinect-service')
+    monkeypatch.delenv('RC_KINECT_PUBLISHER_AUTOSTART', raising=False)
+    assert kiosk.start_kinect_supervisor(8090) is kiosk.start_kinect_supervisor(8090)
+    assert calls == [8090]
+    kiosk.stop_kinect_supervisor()
+    assert calls == [8090, 'stop']

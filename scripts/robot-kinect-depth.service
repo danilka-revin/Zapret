@@ -18,6 +18,7 @@ PartOf=robot-kiosk.service robot-control.service
 [Service]
 Type=simple
 WorkingDirectory=/opt/robot-control
+EnvironmentFile=-/opt/robot-control/.env
 User=robotctl
 Group=robotctl
 Environment=RC_SKIP_DEPS=1

@@ -142,6 +142,7 @@ global.fetch = async (url, options) => {
     return {ok: false, status: 404, json: async () => ({ok: false})};
   }
   if (/\/api\/devices\/ports/.test(text)) {
+    if (payload.portsFailure) return reply({ok: false}, 503);
     if (payload.raceReset && method === 'GET' && !resolveOldPorts) {
       return await new Promise(resolve => { resolveOldPorts = () => resolve(reply(payload.ports)); });
     }

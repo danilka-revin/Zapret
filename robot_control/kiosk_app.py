@@ -3463,6 +3463,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 _kinect_supervisor = None
 
 
+def start_kinect_supervisor(port):
+    """Keep retrying even under user-systemd; flock prevents duplicate capture."""
+    global _kinect_supervisor
+    if _kinect_supervisor is None and _env_flag("RC_KINECT_PUBLISHER_AUTOSTART", True):
+        from .kinect_supervisor import KinectSupervisor
+        _kinect_supervisor = KinectSupervisor(PROJECT_ROOT, port).start()
+    return _kinect_supervisor
+
+
 def stop_kinect_supervisor():
     """Release the local publisher before shutdown or a SIGHUP exec restart."""
     global _kinect_supervisor
@@ -3563,10 +3572,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # systemd owns its own PartOf=robot-kiosk Kinect unit. A manually started
     # kiosk supervises one publisher itself, restarting it after failure and on
     # every kiosk start. A display-only second invocation never reaches here.
-    global _kinect_supervisor
-    if not os.environ.get("INVOCATION_ID") and _env_flag("RC_KINECT_PUBLISHER_AUTOSTART", True):
-        from .kinect_supervisor import KinectSupervisor
-        _kinect_supervisor = KinectSupervisor(PROJECT_ROOT, port).start()
+    # A systemd environment is not proof a separate depth service is active.
+    start_kinect_supervisor(port)
 
     _write_pid_file()
     log.info("экран робота (киоск) слушает http://%s:%s/ · источник: %s",
