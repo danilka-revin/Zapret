@@ -249,3 +249,30 @@ def test_publisher_exits_for_supervisor_when_assignment_changes(tmp_path, monkey
     assert publisher.main(['--source', 'freenect', '--width', '1', '--height', '1']) == 0
     assert calls == ['usb:1-2']
     assert 'назначение порта изменилось' in capsys.readouterr().err
+
+
+def test_demo_publisher_process_delivers_frame_to_real_http_kiosk(kiosk_client):
+    """A subprocess and TCP HTTP exercise the actual publisher-to-kiosk path."""
+    import subprocess
+    import sys
+    import threading
+    from werkzeug.serving import make_server
+
+    server = make_server('127.0.0.1', 0, kiosk_client.application, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f'http://127.0.0.1:{server.server_port}/api/kinect/depth'
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/kinect_depth_publisher.py'),
+                                 '--source', 'demo', '--once', '--url', url],
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)['reply']['ok'] is True
+        status = kiosk_client.get('/api/kinect/status').json
+        assert status['frames'] == 1 and status['captureSource'] == 'demo'
+        assert status['connected'] and status['points'] > 0
+        service = kiosk_client.application.extensions['rc_kinect']
+        assert service.navigation_fresh(allow_demo=False) is False
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)

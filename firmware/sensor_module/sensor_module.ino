@@ -358,7 +358,7 @@ static bool mag_cal_armed = false;   // границы калибровки уж
 static float mag_min_x = 0.0f, mag_max_x = 0.0f;
 static float mag_min_y = 0.0f, mag_max_y = 0.0f;
 
-static int16_t heading_cd = 0;                // сотые доли градуса 0…35999
+static uint16_t heading_cd = 0;                // сотые доли градуса 0…35999
 static int16_t pitch_cd = 0;
 static int16_t roll_cd = 0;
 static int16_t gyro_z_dps10 = 0;
@@ -1112,10 +1112,10 @@ uint8_t warningsMask() {
 void emitTelemetry() {
   char line[240];
   const int n = snprintf_P(line, sizeof(line),
-      PSTR("@S fw=%u hdg=%d pitch=%d roll=%d gz=%d press=%ld temp=%d alt=%ld "
+      PSTR("@S fw=%u hdg=%u pitch=%d roll=%d gz=%d press=%ld temp=%d alt=%ld "
            "lock=%d doorclosed=%d light=%u dim=%u strip=%d nleds=%u cargo=%u rfid=%u cards=%u link=%d "
            "err=%u warn=%u rfid_on=%u t=%lu"),
-      (unsigned)SENSOR_PROTOCOL, (int)heading_cd, (int)pitch_cd, (int)roll_cd,
+      (unsigned)SENSOR_PROTOCOL, (unsigned)heading_cd, (int)pitch_cd, (int)roll_cd,
       (int)gyro_z_dps10, (long)baro_pressure_pa, (int)baro_temp_c10, (long)baro_altitude_cm,
       lock_open ? 1 : 0, door_closed ? 1 : 0,
       (unsigned)effectiveLights(), (unsigned)dim_level, STRIP_ENABLED ? 1 : 0,
@@ -1215,11 +1215,11 @@ void sensorsTick(uint32_t now) {
       float heading = atan2f(-yh, xh) * 180.0f / PI_F;
       if (heading < 0) heading += 360.0f;
       if (heading >= 360.0f) heading -= 360.0f;
-      // 360.00° = 36000 не влезает в int16: сначала считаем в int32, потом сужаем.
+      // Центриградусы 0…35999 храним в uint16_t: в int16_t они переполняются.
       int32_t centi = lroundf(heading * 100.0f);
       if (centi >= 36000) centi -= 36000;
       if (centi < 0) centi = 0;
-      heading_cd = (int16_t)centi;
+      heading_cd = (uint16_t)centi;
     } else {
       error_mask |= ERR_MAG;
     }

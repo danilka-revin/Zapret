@@ -1241,3 +1241,63 @@ def test_real_pty_recovers_after_usb_unplug_and_replug(tmp_path):
         for fd in (first, second, slave):
             if fd is not None:
                 os.close(fd)
+
+
+def test_wrapped_old_and_unsigned_new_compass_are_decoded_correctly():
+    for value in (32768, 34000, 35999):
+        for encoded in (value, value - 65536):
+            decoded = sm.parse_telemetry(telemetry(hdg=encoded))
+            assert decoded['headingCd'] == value
+            assert decoded['heading'] == value / 100
+    for invalid in (-1, -29536, -32769, 36000):
+        with pytest.raises(sm.SensorFrameError):
+            sm.parse_telemetry(telemetry(hdg=invalid))
+
+
+def test_sensor_write_has_timeout_and_never_waits_for_flush():
+    class Port(FakeSerial):
+        def flush(self):
+            raise AssertionError('flush может зависнуть при отказе USB')
+    port = Port()
+    settings = {}
+    def factory(*args, **kwargs):
+        settings.update(kwargs)
+        return port
+    module = sm.SensorModule('/dev/ttyACM1', serial_factory=factory)
+    module.buzz()
+    assert settings['timeout'] == 0.2 and settings['write_timeout'] == 0.5
+    assert port.written == [b'buzz\r\n']
+
+
+def test_ping_ack_does_not_hide_incompatible_telemetry_version():
+    module, _, _ = make_module()
+    module.feed(telemetry(fw=99))
+    assert 'версия протокола 99' in module.state()['error']
+    module.feed(frame('@ACK id=12 cmd=ping ok=1 t=100'))
+    state = module.state()
+    assert state['connected'] and not state['ok']
+    assert 'версия протокола 99' in state['error']
+    module.feed(telemetry())
+    assert module.state()['ok'] and module.state()['error'] is None
+
+
+def test_stalled_real_sensor_serial_write_times_out_without_locking_status():
+    import os
+    import time
+    serial = pytest.importorskip('serial')
+    if not hasattr(os, 'openpty'):
+        pytest.skip('requires POSIX PTY')
+    master, slave = os.openpty()
+    module = sm.SensorModule(os.ttyname(slave))
+    try:
+        started = time.monotonic()
+        with pytest.raises(serial.SerialTimeoutException):
+            for _ in range(1000):
+                module.send('x' * 128)
+        assert time.monotonic() - started < 5
+        assert not module.state()['connected']
+        assert module.state()['error']
+    finally:
+        module.stop()
+        os.close(slave)
+        os.close(master)

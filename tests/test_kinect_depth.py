@@ -151,3 +151,13 @@ def test_preview_rejects_bad_intrinsics_without_replacing_previous_frame():
     with pytest.raises(DepthError):
         service.feed(bad)
     assert service.preview()['available']
+
+
+def test_consume_never_inserts_expired_depth_at_a_new_robot_pose():
+    clock = {'now': 1000.0}
+    service = KinectDepthService(clock=lambda: clock['now'])
+    service.feed(demo_payload())
+    clock['now'] += service.spec['max_age_s'] + 1
+    assert service.consume() is None
+    service.feed(demo_payload())
+    assert service.consume() is not None

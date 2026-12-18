@@ -565,6 +565,12 @@ static void scenario_compass() {
   frame = telemetry(mark);
   CHECK(field(frame, "hdg") >= 17950 && field(frame, "hdg") <= 18050,
         "поле на юг: hdg=%ld", field(frame, "hdg"));
+
+  gy87.setHeading(340.0f);
+  run(300);
+  frame = telemetry(mark);
+  CHECK(field(frame, "hdg") >= 33950 && field(frame, "hdg") <= 34050,
+        "курс 340° без переполнения int16: hdg=%ld", field(frame, "hdg"));
 }
 
 static void scenario_tilt_compensation() {
