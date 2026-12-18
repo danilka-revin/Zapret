@@ -313,3 +313,15 @@ def test_late_old_inventory_and_snapshot_do_not_undo_camera_reset(tmp_path):
                       cameraReset='camera_FL', cameraResetClicks=2)
     assert out['actions']['inputAfterOldGet'] == ''
     assert out['actions']['assignedAfterOldGet'] == 'не назначен — камера выключена'
+
+
+def test_lidar_port_remains_available_when_inventory_endpoint_fails(tmp_path):
+    payload = {"portsFailure": True, "snapshot": snapshot_payload()}
+    path = tmp_path / "offline.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    proc = subprocess.run([NODE, str(HARNESS), str(path)], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["lidar"]["values"] and out["wheels"][0]["values"]
+    assert out["found"]["tone"] == "warn"
+    assert "Список назначений недоступен" in out["found"]["text"]

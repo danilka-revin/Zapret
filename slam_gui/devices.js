@@ -13,7 +13,7 @@
   let portsRequest = null, portsRevision = 0;
   // Списки портов приходят из двух мест: /api/devices (USB-топология) и
   // /api/devices/ports (реальные /dev). Показываем объединение, без повторов.
-  let snapshotOptions = null, portsOptions = null;
+  let snapshotOptions = null, portsOptions = null, portsError = "";
 
   // On 8080 mutations need an authenticated operator and a CSRF token. The
   // local 8090 kiosk deliberately has no login and does not expose this route.
@@ -236,6 +236,7 @@
     if (!all.length) {
       node.textContent = 'Подключённых портов не найдено. Проверьте USB-кабели, питание и права ' +
         'в системе (video для камер, dialout для UART); список обновляется каждые 2,5 с и при «Обновить».';
+      if (portsError) node.textContent += ' · ' + portsError;
       node.dataset.tone = 'warn';
       return;
     }
@@ -246,7 +247,8 @@
     node.textContent = 'Найдено физических портов: ' + present + ' (всего строк ' + all.length +
       ' · ' + parts.join(' · ') + '). Один порт — одна строка: /dev/ttyUSB0 и его ' +
       'псевдонимы by-id/by-path не повторяются.';
-    node.dataset.tone = 'good';
+    node.dataset.tone = portsError ? 'warn' : 'good';
+    if (portsError) node.textContent += ' · ' + portsError;
   }
   function placeholderFor(role) {
     if (role.startsWith('camera_')) return '/dev/v4l/by-path/…';
@@ -571,12 +573,24 @@
     const revision = portsRevision;
     const timeout = setTimeout(() => controller.abort(), 5000);
     portsRequest = fetch('/api/devices/ports', {cache: 'no-store', signal: controller.signal})
-      .then(response => response.ok ? response.json() : null)
+      .then(response => {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+      })
       .then(data => {
         if (revision !== portsRevision) return;
-        if (data && data.ok) renderPorts(data); else portsOptions = null;
+        if (!data || !data.ok) throw new Error('некорректный ответ');
+        portsError = '';
+        renderPorts(data);
       })
-      .catch(() => { if (revision === portsRevision) portsOptions = null; })
+      .catch(err => {
+        if (revision !== portsRevision) return;
+        portsOptions = null;
+        portsError = 'Список назначений недоступен (' + (err.name === 'AbortError' ? 'таймаут' : err.message) +
+          '); показаны только порты из снимка устройств';
+        for (const card of cards.values()) updateOptions(card);
+        renderWheelOptions();
+      })
       .finally(() => { clearTimeout(timeout); portsRequest = null; });
     return portsRequest;
   }

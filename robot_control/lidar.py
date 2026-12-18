@@ -390,8 +390,9 @@ LIDAR_ENV_KEYS: Tuple[str, ...] = (
 
 
 def env_file_path() -> Path:
-    """Файл ``.env`` проекта: источник правды для настроек обоих процессов."""
-    return Path(__file__).resolve().parent.parent / ".env"
+    """Use the same assignment file as the devices screen and both owners."""
+    override = (os.environ.get("RC_DEVICE_PORTS_FILE") or "").strip()
+    return Path(override) if override else Path(__file__).resolve().parent.parent / ".env"
 
 
 def read_env_file(path: Optional[Path] = None) -> dict[str, str]:

@@ -32,7 +32,7 @@ ROLE_TITLES = {
     "camera_RL": "Камера · задняя левая", "camera_RR": "Камера · задняя правая",
     "kinect": "Kinect · глубина", "lidar": "Лидар", "printer": "Чековый принтер", "bms": "BMS · аккумулятор",
 }
-SERIAL_RE = re.compile(r"^/dev/(?:tty(?:USB|ACM)\d+|serial/by-(?:id|path)/[A-Za-z0-9_.:+-]+)$")
+SERIAL_RE = re.compile(r"^/dev/(?:tty[A-Za-z][A-Za-z0-9_-]*\d+|serial/by-(?:id|path)/[A-Za-z0-9_.:+-]+)$")
 VIDEO_RE = re.compile(r"^/dev/(?:video\d+|v4l/by-(?:id|path)/[A-Za-z0-9_.:+-]+)$")
 USB_RE = re.compile(r"^(?:usb:\d+-\d+(?:\.\d+)*|/dev/bus/usb/\d{3}/\d{3}|/dev/usb/lp\d+)$")
 TOPOLOGY_RE = re.compile(r"^\d+-\d+(?:\.\d+)*$")
@@ -172,7 +172,7 @@ class UsbTopology:
                     return real_usb[str(part)]
             return ""
 
-        classes = (("class/tty", "serial", re.compile(r"tty(?:USB|ACM)\d+")),
+        classes = (("class/tty", "serial", re.compile(r"tty(?:USB|ACM|CH343USB|CH341USB|XRUSB)\d+")),
                    ("class/video4linux", "video", re.compile(r"video\d+")),
                    ("class/usb", "printer", re.compile(r"lp\d+")))
         for folder, kind, pattern in classes:
@@ -846,7 +846,16 @@ class DeviceRegistry:
             item.update(status="warning", label="Кадр устарел или время неизвестно",
                         check="Время захвата не подтверждает свежесть")
         else:
-            item["detail"] = "Нет свежих кадров глубины; проверьте драйвер Kinect."
+            drivers = kinect.get("drivers") or {}
+            backends = drivers.get("backends") or {}
+            if kinect.get("error"):
+                item["detail"] = "Нет кадров Kinect: " + str(kinect["error"])
+            elif backends.get("freenect") is False:
+                item["detail"] = "Нет кадров: в Python робота не найден freenect. Установите драйвер и PyUSB по requirements-kinect.txt."
+            elif drivers.get("pyusb") is False:
+                item["detail"] = "Нет кадров: в Python робота не найден PyUSB, нужный для выбора Kinect. См. requirements-kinect.txt."
+            else:
+                item["detail"] = "Нет свежих кадров глубины; проверьте питание, USB-права и журнал публикатора Kinect."
         kd, _, _ = _resolve_identity(topology, (hint or {}).get("identity"))
         candidates = [d for d in topology.get("devices", []) if d.get("vidPid") in KINECT_CAMERA_IDS]
         if not hint and len(candidates) == 1:
@@ -915,8 +924,8 @@ class DeviceRegistry:
         self.remember(updates, topology)
         # Expose candidate lists, never as proof or a whitelist. Suppress hubs
         # and root controllers; one USB device may have many V4L2 interfaces.
-        from .device_ports import _usb_options, _video_options
-        options = {"serial": [], "video": [o for o in _video_options(topology, include_unlisted=False)
+        from .device_ports import _mark_owners, _serial_options, _usb_options, _video_options
+        options = {"serial": _mark_owners(_serial_options(topology)), "video": [o for o in _video_options(topology, include_unlisted=False)
                                            if not o.get("kinect")],
                    "usb": _usb_options(topology), "printer": []}
         for device in topology.get("devices", []):
@@ -925,7 +934,7 @@ class DeviceRegistry:
                        "connection": device.get("connection"), "vidPid": device.get("vidPid")}
                 options["printer"].append(usb)
             for node in device.get("nodes", []):
-                if node["kind"] not in ("printer", "serial"):
+                if node["kind"] != "printer":
                     continue
                 option = {"port": node["path"], "name": node.get("name") or device.get("product") or node["kind"],
                           "connection": device.get("connection"), "vidPid": device.get("vidPid"),

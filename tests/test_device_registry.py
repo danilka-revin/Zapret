@@ -529,3 +529,23 @@ def test_v4l_capability_reads_udev_properties_not_the_device(tmp_path):
     for caps, expected in [(':capture:', True), (':metadata:', False), (':', False)]:
         key.write_text('E:ID_V4L_CAPABILITIES=' + caps + '\n')
         assert video_capture_capability(dev, tmp_path) is expected
+
+
+def test_snapshot_includes_serial_fallback_and_kinect_missing_driver(tmp_path, monkeypatch):
+    from robot_control import device_ports
+    topology = MutableTopology([])
+    reg = DeviceRegistry(tmp_path / 'registry.json', topology=topology)
+    monkeypatch.setattr(device_ports, '_serial_options', lambda snapshot: [
+        {'port': '/dev/ttyCH343USB0', 'device': '/dev/ttyCH343USB0', 'exists': True}])
+    result = reg.snapshot(kinect={'drivers': {'backends': {'freenect': False}}})
+    assert result['options']['serial'][0]['port'] == '/dev/ttyCH343USB0'
+    kinect = next(item for item in result['devices'] if item['id'] == 'kinect')
+    assert 'freenect' in kinect['detail']
+
+
+def test_kinect_missing_pyusb_has_specific_diagnostic(tmp_path):
+    reg = DeviceRegistry(tmp_path / 'registry.json', topology=MutableTopology([]))
+    data = reg.snapshot(kinect={'drivers': {'backends': {'freenect': True}, 'pyusb': False}})
+    kinect = next(item for item in data['devices'] if item['id'] == 'kinect')
+    assert kinect['status'] == 'missing'
+    assert 'PyUSB' in kinect['detail']

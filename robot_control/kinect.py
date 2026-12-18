@@ -75,9 +75,14 @@ def available_backends() -> dict[str, Any]:
             found[name] = importlib.util.find_spec(module) is not None
         except (ImportError, ValueError):
             found[name] = False
+    try:
+        pyusb = importlib.util.find_spec("usb") is not None
+    except (ImportError, ValueError):
+        pyusb = False
     return {
         "ok": True,
         "backends": found,
+        "pyusb": pyusb,
         "installed": [name for name, present in found.items() if present],
         "hints": {name: hint for name, _module, hint in BACKENDS if not found[name]},
     }
