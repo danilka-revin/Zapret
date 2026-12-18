@@ -127,6 +127,9 @@ STALE_AFTER_S = 2.0
 #: Команда с валидным @ACK подтверждает двустороннюю связь, даже если плата
 #: временно не прислала пригодный для телеметрии @S.
 ACK_CONNECTED_AFTER_S = 5.0
+#: Меньше 10-секундного таймаута прошивки; ping не управляет приводами.
+HEARTBEAT_INTERVAL_S = 3.0
+MAX_SERIAL_LINE_BYTES = 4096
 
 
 class SensorFrameError(ValueError):
@@ -520,6 +523,8 @@ class SensorModule:
         self._frames = 0
         self._bad_frames = 0
         self._error: str | None = None
+        self._transport_failed = False
+        self._telemetry_epoch_valid = True
         self._last_ack: dict[str, Any] | None = None
         self._last_ack_at: float | None = None
         self._last_card: dict[str, Any] | None = None
@@ -566,29 +571,63 @@ class SensorModule:
 
     # --- поток ---
     def _run(self) -> None:
+        pending = bytearray()
+        discarding = False
+        last_ping: float | None = None
         while not self._stop.is_set():
+            port = None
             try:
                 self.open()
                 port = self._serial
                 if port is None:
                     self._stop.wait(0.5)
                     continue
-                line = port.readline()
-                if line:
-                    self.feed(line.decode("utf-8", "replace"))
+                now = self._clock()
+                if last_ping is None or now - last_ping >= HEARTBEAT_INTERVAL_S:
+                    self.send("ping")
+                    last_ping = now
+                # pySerial.readline() может вернуть часть строки по таймауту.
+                # CRC проверяется только после полного разделителя строки.
+                chunk = port.readline()
+                if chunk:
+                    for part in chunk.splitlines(keepends=True):
+                        ended = part.endswith(b"\n")
+                        if not discarding:
+                            pending.extend(part)
+                            if len(pending) > MAX_SERIAL_LINE_BYTES:
+                                pending.clear()
+                                discarding = True
+                        if ended:
+                            if not discarding:
+                                self.feed(pending.decode("utf-8", "replace"))
+                            pending.clear()
+                            discarding = False
                     continue
                 self._stop.wait(0.01)
             except Exception as exc:  # noqa: BLE001 — обрыв USB не должен ронять экран
-                self._error = str(exc) or exc.__class__.__name__
-                self._log("модуль датчиков: %s" % self._error)
-                with self._lock:
-                    dead, self._serial = self._serial, None
-                if dead is not None:
-                    try:
-                        dead.close()
-                    except Exception:  # noqa: BLE001
-                        pass
+                self._disconnect(port, exc)
+                pending.clear()
+                discarding = False
+                last_ping = None
                 self._stop.wait(1.0)
+
+    def _disconnect(self, port: Any, exc: Exception) -> None:
+        with self._lock:
+            # Не закрывать новый порт, открытый другим потоком после ошибки.
+            if (port is not None and self._serial is not port) or (port is None and self._serial is not None):
+                return
+            dead, self._serial = self._serial, None
+            self._transport_failed = True
+            self._telemetry_epoch_valid = False
+            self._last_ack_at = None
+            self._error = str(exc) or exc.__class__.__name__
+            error = self._error
+        self._log("модуль датчиков: %s" % error)
+        if dead is not None:
+            try:
+                dead.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def feed(self, line: str) -> dict[str, Any] | None:
         """Обработать одну строку платы. Возвращает разобранный кадр или None."""
@@ -604,7 +643,11 @@ class SensorModule:
         with self._lock:
             self._frames += 1
             now = self._clock()
+            if frame["kind"] in ("telemetry", "ack"):
+                self._transport_failed = False
+                self._error = None
             if frame["kind"] == "telemetry":
+                self._telemetry_epoch_valid = True
                 self._state = frame
                 self._state_at = now
             elif frame["kind"] == "card":
@@ -638,7 +681,8 @@ class SensorModule:
             elif frame["kind"] == "ack":
                 self._last_ack = frame
                 self._last_ack_at = now
-                self._push_event(frame)
+                if frame.get("cmd") != "ping":
+                    self._push_event(frame)
             else:
                 self._push_event(frame)
         return frame
@@ -653,12 +697,19 @@ class SensorModule:
         if not text:
             raise ValueError("пустая команда")
         self.open()
-        with self._lock:
-            port = self._serial
-            if port is None:
-                raise RuntimeError("порт модуля датчиков не открыт")
-            port.write((text + "\r\n").encode("ascii"))
-            port.flush()
+        port = None
+        try:
+            with self._lock:
+                port = self._serial
+                if port is None:
+                    raise RuntimeError("порт модуля датчиков не открыт")
+                data = (text + "\r\n").encode("ascii")
+                if port.write(data) != len(data):
+                    raise OSError("команда записана в порт не полностью")
+                port.flush()
+        except Exception as exc:
+            self._disconnect(port, exc)
+            raise
 
     def light(self, name: str, on: bool) -> None:
         self.send(command_light(name, on))
@@ -708,8 +759,9 @@ class SensorModule:
             now = self._clock()
             age = (now - self._state_at) if frame else None
             ack_age = (now - self._last_ack_at) if self._last_ack_at is not None else None
-            telemetry_ok = frame is not None and age is not None and age <= STALE_AFTER_S
-            ack_recent = ack_age is not None and ack_age <= ACK_CONNECTED_AFTER_S
+            telemetry_ok = (not self._transport_failed and self._telemetry_epoch_valid and
+                            frame is not None and age is not None and age <= STALE_AFTER_S)
+            ack_recent = not self._transport_failed and ack_age is not None and ack_age <= ACK_CONNECTED_AFTER_S
             snapshot = {
                 "ok": telemetry_ok,
                 "connected": telemetry_ok or ack_recent,
@@ -722,7 +774,7 @@ class SensorModule:
                 "badFrames": self._bad_frames,
                 "error": self._error,
                 "ageMs": int(age * 1000) if age is not None else None,
-                "stale": age is not None and age > STALE_AFTER_S,
+                "stale": age is not None and (self._transport_failed or not self._telemetry_epoch_valid or age > STALE_AFTER_S),
                 "lastAck": dict(self._last_ack) if self._last_ack else None,
                 "lastCard": dict(self._last_card) if self._last_card else None,
                 "recentCards": [dict(item) for item in self._recent_cards],
